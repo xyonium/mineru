@@ -238,6 +238,35 @@ def write_config(mineru_home: Path, vlm_manifest: dict[str, Any]) -> Path:
         if vlm_api_key:
             cfg["model"]["vlm"]["api_key"] = vlm_api_key
 
+    # Optional MinerU 4.x LLM-aided post-processing (title_leveling / cross_page_table_cell_merge)
+    llm_title = env_bool("MINERU_LLM_AIDED_TITLE_LEVELING", False)
+    llm_table = env_bool("MINERU_LLM_AIDED_CROSS_PAGE_TABLE_MERGE", False)
+    if llm_title or llm_table:
+        llm_base_url = env_str("MINERU_LLM_AIDED_BASE_URL")
+        llm_api_key = env_str("MINERU_LLM_AIDED_API_KEY") or env_str("MINERU_LLM_API_KEY")
+        llm_model = env_str("MINERU_LLM_AIDED_MODEL")
+        if not (llm_base_url and llm_api_key and llm_model):
+            raise ValueError(
+                "Enabling MINERU_LLM_AIDED_TITLE_LEVELING or MINERU_LLM_AIDED_CROSS_PAGE_TABLE_MERGE "
+                "requires MINERU_LLM_AIDED_BASE_URL, MINERU_LLM_AIDED_API_KEY, and MINERU_LLM_AIDED_MODEL."
+            )
+        llm_cfg: dict[str, Any] = {
+            "api_key": llm_api_key,
+            "base_url": llm_base_url,
+            "model": llm_model,
+            "max_concurrency": max(1, env_int("MINERU_LLM_AIDED_MAX_CONCURRENCY", 16)),
+            "features": {
+                "title_leveling": llm_title,
+                "cross_page_table_cell_merge": llm_table,
+            },
+        }
+        enable_thinking_raw = env_str("MINERU_LLM_AIDED_ENABLE_THINKING").lower()
+        if enable_thinking_raw in {"true", "1", "yes", "on"}:
+            llm_cfg["enable_thinking"] = True
+        elif enable_thinking_raw in {"false", "0", "no", "off"}:
+            llm_cfg["enable_thinking"] = False
+        cfg["llm_aided"] = llm_cfg
+
     write_private_file(config_path, yaml.safe_dump(cfg, sort_keys=False, allow_unicode=True))
     print(
         f"[bootstrap] Wrote {config_path} "
@@ -344,30 +373,19 @@ def build_localai_model_config(vlm_manifest: dict[str, Any]) -> dict[str, Any]:
     dtype = env_str("LOCALAI_VLM_DTYPE", "auto")
     ngram_size = env_int("LOCALAI_VLM_NO_REPEAT_NGRAM_SIZE", 100)
     enforce_eager = env_bool("LOCALAI_VLM_ENFORCE_EAGER", False)
+    use_local_files = env_bool("LOCALAI_VLM_USE_LOCAL_FILES", False)
 
     options = ["skip_special_tokens:false"]
     if ngram_size > 0:
         options.append(f"no_repeat_ngram_size:{ngram_size}")
 
-    return {
+    config: dict[str, Any] = {
         "name": model_name,
         "backend": backend,
         "description": f"MinerU {vlm_manifest['mineru_version']} VLM ({hf_repo}) via {backend}",
         "known_usecases": ["FLAG_CHAT", "FLAG_VISION"],
-        # Explicit artifacts: block ensures LocalAI auto-materializes the HF repo
-        # snapshot on POST /models/import even for custom backend names like vllm-mineru.
-        "artifacts": [
-            {
-                "name": "model",
-                "target": "model",
-                "source": {
-                    "type": "huggingface",
-                    "repo": hf_repo,
-                },
-            }
-        ],
         "parameters": {
-            "model": hf_repo,
+            "model": vlm_manifest["model_name"] if use_local_files else hf_repo,
             "temperature": 0.0,
             "top_p": 0.01,
             "top_k": 1,
@@ -389,6 +407,20 @@ def build_localai_model_config(vlm_manifest: dict[str, Any]) -> dict[str, Any]:
         },
         "options": options,
     }
+    if not use_local_files:
+        # Explicit artifacts: block ensures LocalAI auto-materializes the HF repo
+        # snapshot on POST /models/import even for custom backend names like vllm-mineru.
+        config["artifacts"] = [
+            {
+                "name": "model",
+                "target": "model",
+                "source": {
+                    "type": "huggingface",
+                    "repo": hf_repo,
+                },
+            }
+        ]
+    return config
 
 
 class LocalAIClient:

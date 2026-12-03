@@ -417,3 +417,39 @@ def test_main_webui_external_api_skips_downloads_and_sync(tmp_path, monkeypatch)
     assert called == {"small": False, "remote": False}
     assert (tmp_path / "config.yaml").exists()
     assert (tmp_path / "expected-vlm-model.json").exists()
+
+
+def test_write_config_llm_aided_and_local_files_mode(tmp_path, monkeypatch):
+    bootstrap = load_bootstrap_module()
+    monkeypatch.setattr(bootstrap, "_load_mineru_registry", lambda: _fake_registry())
+    monkeypatch.setenv("LOCALAI_URL", "https://localai.example.com")
+    monkeypatch.setenv("LOCALAI_VLM_BACKEND", "vllm-mineru")
+    monkeypatch.setenv("LOCALAI_VLM_DTYPE", "float16")
+    monkeypatch.setenv("LOCALAI_VLM_ENFORCE_EAGER", "true")
+    monkeypatch.setenv("LOCALAI_VLM_USE_LOCAL_FILES", "true")
+    monkeypatch.setenv("VLM_MODEL_SYNC_ENGINE", "")
+    monkeypatch.setenv("MINERU_LLM_AIDED_TITLE_LEVELING", "true")
+    monkeypatch.setenv("MINERU_LLM_AIDED_CROSS_PAGE_TABLE_MERGE", "true")
+    monkeypatch.setenv("MINERU_LLM_AIDED_BASE_URL", "http://llm-proxy.internal/v1")
+    monkeypatch.setenv("MINERU_LLM_AIDED_API_KEY", "sk-llm-aided")
+    monkeypatch.setenv("MINERU_LLM_AIDED_MODEL", "gemini-flash-lite")
+    monkeypatch.setenv("MINERU_LLM_AIDED_ENABLE_THINKING", "false")
+
+    manifest = bootstrap.build_vlm_manifest()
+    cfg_path = bootstrap.write_config(tmp_path, manifest)
+    cfg = yaml.safe_load(cfg_path.read_text(encoding="utf-8"))
+
+    assert cfg["llm_aided"]["base_url"] == "http://llm-proxy.internal/v1"
+    assert cfg["llm_aided"]["model"] == "gemini-flash-lite"
+    assert cfg["llm_aided"]["enable_thinking"] is False
+    assert cfg["llm_aided"]["features"] == {
+        "title_leveling": True,
+        "cross_page_table_cell_merge": True,
+    }
+
+    localai_cfg = bootstrap.build_localai_model_config(manifest)
+    assert "artifacts" not in localai_cfg
+    assert localai_cfg["parameters"]["model"] == "MinerU2.5-Pro-2605-1.2B"
+    assert localai_cfg["dtype"] == "float16"
+    assert localai_cfg["enforce_eager"] is True
+

@@ -40,7 +40,7 @@ def test_arcane_gitops_bundle_and_security_hygiene():
     assert svc["environment"]["LOCALAI_VLM_BACKEND"] == "${LOCALAI_VLM_BACKEND-vllm-mineru}"
     assert svc["environment"]["VLM_MODEL_SYNC_ENGINE"] == "${VLM_MODEL_SYNC_ENGINE-}"
     assert svc["healthcheck"]["test"] == ["CMD", "/app/healthcheck.sh"]
-    assert "127.0.0.1:8000" in svc["ports"][0]
+    assert "127.0.0.1:8800" in svc["ports"][0]
     assert "no-new-privileges:true" in svc["security_opt"]
     assert "ALL" in svc["cap_drop"]
 
