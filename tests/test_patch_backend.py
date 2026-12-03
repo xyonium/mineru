@@ -179,3 +179,109 @@ def test_patch_backend_py_and_run_sh_behavior_and_idempotency(tmp_path):
     assert "PYTHONPATH=" in first_run_text
     assert first_run_text.index("PYTHONPATH=") < first_run_text.index('if [ "${1:-}" = "serve" ]')
     assert first_run_text.index("PYTHONPATH=") < first_run_text.index("startBackend $@")
+
+
+MOCK_LEGACY_BACKEND_PY = '''import dataclasses
+import sys
+
+_EXPLICIT_ZERO_FIELDS = ("Temperature", "Seed")
+
+
+class backend_pb2:
+    @staticmethod
+    def Result(success=True, message=""):
+        return {"success": success, "message": message}
+
+
+@dataclasses.dataclass
+class AsyncEngineArgs:
+    model: str
+    logits_processors: list | None = None
+
+
+class SamplingParams:
+    def __init__(self, top_p=0.9, max_tokens=200):
+        self.top_p = top_p
+        self.max_tokens = max_tokens
+        self.skip_special_tokens = True
+        self.extra_args = None
+
+
+class AsyncLLMEngine:
+    last_engine_args = None
+
+    @classmethod
+    def from_engine_args(cls, engine_args):
+        cls.last_engine_args = engine_args
+        return object()
+
+
+class BackendServicer:
+    def _parse_options(self, options_list):
+        opts = {}
+        for opt in options_list:
+            if ":" not in opt:
+                continue
+            k, v = opt.split(":", 1)
+            opts[k.strip().lstrip("-").replace("-", "_")] = v.strip()
+        return opts
+
+    def LoadModel(self, request):
+        engine_args = AsyncEngineArgs(model=request.Model)
+        try:
+            self.llm = AsyncLLMEngine.from_engine_args(engine_args)
+        except Exception as err:
+            raise err
+        return backend_pb2.Result(success=True, message="Model loaded successfully")
+
+    def _build_sampling_params(self, request):
+        request_to_sampling_params = {
+            "Temperature": "temperature",
+            "TopP": "top_p",
+            "TopK": "top_k",
+            "Tokens": "max_tokens",
+            "SkipSpecialTokens": "skip_special_tokens",
+        }
+        sampling_params = SamplingParams(top_p=0.9, max_tokens=200)
+        for request_field, param_field in request_to_sampling_params.items():
+            if hasattr(request, request_field):
+                value = getattr(request, request_field)
+                if request_field in _EXPLICIT_ZERO_FIELDS or value not in (None, 0, [], False):
+                    setattr(sampling_params, param_field, value)
+
+        return sampling_params
+'''
+
+
+def test_patch_legacy_released_oci_backend_py(tmp_path):
+    """Covers LocalAI v5.1.1 released OCI image backend.py (return sampling_params + max_tokens=200 fix)."""
+    patcher = load_patcher()
+    backend_py = tmp_path / "backend.py"
+    run_sh = tmp_path / "run.sh"
+    backend_py.write_text(MOCK_LEGACY_BACKEND_PY, encoding="utf-8")
+    run_sh.write_text(MOCK_UPSTREAM_RUN_SH, encoding="utf-8")
+
+    patcher.patch_backend_dir(tmp_path)
+    ast.parse(backend_py.read_text(encoding="utf-8"), filename=str(backend_py))
+
+    spec = importlib.util.spec_from_file_location("patched_legacy_backend", backend_py)
+    assert spec and spec.loader
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    svc = mod.BackendServicer()
+    res = svc.LoadModel(
+        SimpleNamespace(
+            Model="opendatalab/MinerU2.5-Pro-2605-1.2B",
+            Options=["skip_special_tokens:false", "no_repeat_ngram_size:100"],
+        )
+    )
+    assert res["success"] is True
+
+    sp = svc._build_sampling_params(
+        SimpleNamespace(Temperature=0.0, TopP=0.01, TopK=1, Tokens=0, SkipSpecialTokens=False)
+    )
+    assert sp.max_tokens is None
+    assert sp.skip_special_tokens is False
+    assert sp.extra_args == {"no_repeat_ngram_size": 100}
+

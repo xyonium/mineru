@@ -1,13 +1,18 @@
 #!/usr/bin/env python3
 """Build-time patcher for LocalAI's vLLM backend to support MinerU2.5-Pro.
 
+Supports both LocalAI vLLM backend.py generations:
+- Newer (`return SamplingParams(**kwargs)`, post-50ba04681a)
+- Released OCI (`sampling_params = SamplingParams(top_p=0.9, max_tokens=200)` + `return sampling_params`)
+
 Applies three minimal, idempotent, assertion-guarded patches:
 1. LoadModel(): parses opt-in `options:` entries strictly:
    - `skip_special_tokens:false|true` (critical for <|box_start|>/<|ref_start|>/<fcel>)
    - `no_repeat_ngram_size:<int>` (registers MinerUNoRepeatNGramLogitsProcessor on vLLM V1;
      fails LoadModel cleanly if vLLM lacks `logits_processors` support)
 2. _build_sampling_params(): applies the configured `skip_special_tokens` and
-   `extra_args["no_repeat_ngram_size"]` defaults onto vLLM SamplingParams.
+   `extra_args["no_repeat_ngram_size"]` defaults onto vLLM SamplingParams, and
+   removes the legacy 200-token silent truncation when `max_tokens` is omitted.
 3. run.sh: exports absolute `PYTHONPATH` right after `backend_dir=$(dirname $0)` so
    BOTH normal gRPC mode AND multi-node `run.sh serve` mode expose `mineru_logits_processor`
    to spawned vLLM V1 EngineCore workers.
@@ -78,9 +83,8 @@ LOAD_MODEL_SNIPPET = """        # [vllm-mineru patch] Opt-in MinerU sampling & l
 
 """
 
-SAMPLING_ANCHOR = "        return SamplingParams(**kwargs)"
-
-SAMPLING_SNIPPET = """        # [vllm-mineru patch] Apply configured skip_special_tokens & no_repeat_ngram_size
+SAMPLING_KWARGS_ANCHOR = "        return SamplingParams(**kwargs)"
+SAMPLING_KWARGS_SNIPPET = """        # [vllm-mineru patch] Apply configured skip_special_tokens & no_repeat_ngram_size
         if getattr(self, "default_skip_special_tokens", None) is not None:
             kwargs.setdefault("skip_special_tokens", self.default_skip_special_tokens)
         _default_ngram = getattr(self, "default_no_repeat_ngram_size", 0)
@@ -88,6 +92,23 @@ SAMPLING_SNIPPET = """        # [vllm-mineru patch] Apply configured skip_specia
             _extra_args = dict(kwargs.get("extra_args") or {})
             _extra_args.setdefault("no_repeat_ngram_size", _default_ngram)
             kwargs["extra_args"] = _extra_args
+
+"""
+
+LEGACY_MAX_TOKENS_LINE = "        sampling_params = SamplingParams(top_p=0.9, max_tokens=200)"
+FIXED_MAX_TOKENS_LINE = "        sampling_params = SamplingParams(top_p=0.9, max_tokens=None)"
+
+SAMPLING_OBJ_ANCHOR = "        return sampling_params"
+SAMPLING_OBJ_SNIPPET = """        # [vllm-mineru patch] Apply configured skip_special_tokens & no_repeat_ngram_size
+        if getattr(self, "default_skip_special_tokens", None) is not None and not getattr(
+            request, "SkipSpecialTokens", False
+        ):
+            sampling_params.skip_special_tokens = self.default_skip_special_tokens
+        _default_ngram = getattr(self, "default_no_repeat_ngram_size", 0)
+        if _default_ngram and _default_ngram > 0:
+            _extra_args = dict(getattr(sampling_params, "extra_args", None) or {})
+            _extra_args.setdefault("no_repeat_ngram_size", _default_ngram)
+            sampling_params.extra_args = _extra_args
 
 """
 
@@ -111,13 +132,22 @@ def patch_backend_py(backend_py: Path) -> None:
         raise RuntimeError(
             f"Expected exactly 1 LoadModel anchor in {backend_py}, found {text.count(LOAD_MODEL_ANCHOR)}"
         )
-    if text.count(SAMPLING_ANCHOR) != 1:
-        raise RuntimeError(
-            f"Expected exactly 1 SamplingParams anchor in {backend_py}, found {text.count(SAMPLING_ANCHOR)}"
-        )
 
     text = text.replace(LOAD_MODEL_ANCHOR, LOAD_MODEL_SNIPPET + LOAD_MODEL_ANCHOR, 1)
-    text = text.replace(SAMPLING_ANCHOR, SAMPLING_SNIPPET + SAMPLING_ANCHOR, 1)
+
+    if text.count(SAMPLING_KWARGS_ANCHOR) == 1:
+        text = text.replace(SAMPLING_KWARGS_ANCHOR, SAMPLING_KWARGS_SNIPPET + SAMPLING_KWARGS_ANCHOR, 1)
+    elif text.count(SAMPLING_OBJ_ANCHOR) == 1:
+        # Also lift the legacy 200-token cap so MinerU pages/tables aren't silently truncated
+        if LEGACY_MAX_TOKENS_LINE in text:
+            text = text.replace(LEGACY_MAX_TOKENS_LINE, FIXED_MAX_TOKENS_LINE, 1)
+        text = text.replace(SAMPLING_OBJ_ANCHOR, SAMPLING_OBJ_SNIPPET + SAMPLING_OBJ_ANCHOR, 1)
+    else:
+        raise RuntimeError(
+            f"Could not find unique SamplingParams return anchor in {backend_py} "
+            f"(kwargs={text.count(SAMPLING_KWARGS_ANCHOR)}, obj={text.count(SAMPLING_OBJ_ANCHOR)})"
+        )
+
     backend_py.write_text(text, encoding="utf-8")
     print(f"[patch_backend] Patched {backend_py} successfully.")
 
