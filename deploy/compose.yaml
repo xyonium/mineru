@@ -1,0 +1,99 @@
+# Arcane GitOps ready Compose stack for MinerU 4.x (CPU/ONNX API + WebUI -> LocalAI VLM)
+#
+# Prerequisites in Arcane:
+#   1. Git Syncs -> Git Repositories -> Add Repository named `xyonium-mineru`
+#      pointing to https://github.com/xyonium/mineru
+#   2. Projects -> Create Project -> From Git Repo (or import deploy/arcane-gitops.json)
+#      - Branch: main
+#      - Compose File Path: deploy/compose.yaml
+#      - Sync Files: ON | Auto Sync: ON | Redeploy After Sync: ON
+#   3. Set LOCALAI_URL and secrets (LOCALAI_API_KEY / MINERU_API_KEY) in Arcane's
+#      Project -> Environment Variables (never commit secrets into Git).
+#
+# Note: All variables use `${VAR-default}` (without colon) so explicitly setting an
+# empty value in Arcane / .env overrides the default instead of falling back to it.
+
+services:
+  mineru:
+    image: ${MINERU_IMAGE-ghcr.io/xyonium/mineru-app:latest}
+    restart: unless-stopped
+    stop_grace_period: 120s
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    env_file:
+      - path: .env
+        required: false
+    ports:
+      # Bind loopback by default; override to 0.0.0.0:8000 / 0.0.0.0:7860 when exposed on LAN
+      - "${MINERU_API_BIND-127.0.0.1:8000}:8000"
+      - "${MINERU_WEBUI_BIND-127.0.0.1:7860}:7860"
+    environment:
+      # --- Service Mode ---
+      # all: single container runs V1 API (:8000) + thin Gradio WebUI (:7860)
+      # api: V1 API only (for Open WebUI)
+      # webui: Gradio WebUI only (set MINERU_API_URL to external mineru-api)
+      MINERU_MODE: "${MINERU_MODE-all}"
+      MINERU_TIER: "${MINERU_TIER-standard}"
+      MINERU_API_KEY: "${MINERU_API_KEY-}"
+      MINERU_API_URL: "${MINERU_API_URL-}"
+      MINERU_API_STARTUP_TIMEOUT: "${MINERU_API_STARTUP_TIMEOUT-90}"
+
+      # --- Lightweight Local Small Models (ONNX CPU, persisted in volume) ---
+      MINERU_HOME: "/data/mineru"
+      MINERU_SMALL_BACKEND: "${MINERU_SMALL_BACKEND-onnx}"
+      MINERU_ONNX_DEVICE: "${MINERU_ONNX_DEVICE-cpu}"
+      MINERU_MODEL_SOURCE: "${MINERU_MODEL_SOURCE-local}"
+      MINERU_AUTO_DOWNLOAD_SMALL_MODELS: "${MINERU_AUTO_DOWNLOAD_SMALL_MODELS-true}"
+      MINERU_SMALL_MODEL_DOWNLOAD_SOURCE: "${MINERU_SMALL_MODEL_DOWNLOAD_SOURCE-auto}"
+      MINERU_MALLOC_TRIM: "${MINERU_MALLOC_TRIM-true}"
+
+      # --- LocalAI Unified VLM Backend & Auto-Provisioning ---
+      # Must be explicitly configured via Arcane Environment Variables or local .env
+      LOCALAI_URL: "${LOCALAI_URL-}"
+      LOCALAI_API_KEY: "${LOCALAI_API_KEY-}"
+      LOCALAI_AUTO_PROVISION: "${LOCALAI_AUTO_PROVISION-true}"
+      LOCALAI_VLM_BACKEND: "${LOCALAI_VLM_BACKEND-vllm-mineru}"
+      LOCALAI_VLM_BACKEND_URI: "${LOCALAI_VLM_BACKEND_URI-oci://ghcr.io/xyonium/mineru-localai-backend:cuda12}"
+      LOCALAI_ALLOW_UNPATCHED_VLLM: "${LOCALAI_ALLOW_UNPATCHED_VLLM-false}"
+      LOCALAI_VLM_GPU_MEMORY_UTILIZATION: "${LOCALAI_VLM_GPU_MEMORY_UTILIZATION-0.25}"
+      LOCALAI_VLM_MAX_MODEL_LEN: "${LOCALAI_VLM_MAX_MODEL_LEN-16384}"
+      LOCALAI_VLM_DTYPE: "${LOCALAI_VLM_DTYPE-auto}"
+      LOCALAI_VLM_NO_REPEAT_NGRAM_SIZE: "${LOCALAI_VLM_NO_REPEAT_NGRAM_SIZE-100}"
+      LOCALAI_VLM_ENFORCE_EAGER: "${LOCALAI_VLM_ENFORCE_EAGER-false}"
+      # false = wait for backend install, then queue model download in background so container boots fast
+      LOCALAI_SYNC_WAIT: "${LOCALAI_SYNC_WAIT-false}"
+      LOCALAI_SYNC_TIMEOUT: "${LOCALAI_SYNC_TIMEOUT-900}"
+      LOCALAI_SYNC_REQUIRED: "${LOCALAI_SYNC_REQUIRED-true}"
+      LOCALAI_FORCE_REIMPORT: "${LOCALAI_FORCE_REIMPORT-false}"
+
+      # --- Optional Explicit VLM Overrides / Generic Model-Manager Webhook ---
+      # Leave MINERU_MODEL_VLM_SERVER_URL empty to automatically use ${LOCALAI_URL}/v1
+      # Leave MINERU_MODEL_VLM_MODEL empty to automatically match installed MinerU registry
+      # Leave VLM_MODEL_SYNC_ENGINE empty to auto-infer from LOCALAI_VLM_BACKEND
+      MINERU_MODEL_VLM_SERVER_URL: "${MINERU_MODEL_VLM_SERVER_URL-}"
+      MINERU_MODEL_VLM_API_KEY: "${MINERU_MODEL_VLM_API_KEY-}"
+      MINERU_MODEL_VLM_MODEL: "${MINERU_MODEL_VLM_MODEL-}"
+      MINERU_MODEL_VLM_HTTP_TIMEOUT: "${MINERU_MODEL_VLM_HTTP_TIMEOUT-600}"
+      MINERU_MODEL_VLM_MAX_CONCURRENCY: "${MINERU_MODEL_VLM_MAX_CONCURRENCY-16}"
+      VLM_SYNC_PROVIDER: "${VLM_SYNC_PROVIDER-auto}"
+      VLM_MODEL_SYNC_URL: "${VLM_MODEL_SYNC_URL-}"
+      VLM_MODEL_SYNC_API_KEY: "${VLM_MODEL_SYNC_API_KEY-}"
+      VLM_MODEL_SYNC_ENGINE: "${VLM_MODEL_SYNC_ENGINE-}"
+      VLM_MODEL_SYNC_SOURCE: "${VLM_MODEL_SYNC_SOURCE-huggingface}"
+      VLM_MODEL_SYNC_REQUIRED: "${VLM_MODEL_SYNC_REQUIRED-false}"
+      VLM_MODEL_SYNC_TIMEOUT: "${VLM_MODEL_SYNC_TIMEOUT-60}"
+    volumes:
+      - mineru_data:/data/mineru
+    tmpfs:
+      - /tmp
+    healthcheck:
+      test: ["CMD", "/app/healthcheck.sh"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: "${MINERU_HEALTH_START_PERIOD-5m}"
+
+volumes:
+  mineru_data:

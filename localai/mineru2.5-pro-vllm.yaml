@@ -1,0 +1,61 @@
+# LocalAI v5.x Model Configuration for MinerU2.5-Pro (vllm-mineru custom OCI backend)
+#
+# Quick import via LocalAI API (replace https://localai.example.com with your LocalAI URL):
+#   1. Install custom OCI backend (once):
+#      curl -X POST https://localai.example.com/api/backends/install-external \
+#        -H "Content-Type: application/json" \
+#        -d '{"uri":"oci://ghcr.io/xyonium/mineru-localai-backend:cuda12","name":"vllm-mineru","alias":""}'
+#   2. Import this model YAML (triggers automatic HF download & registration):
+#      curl -X POST https://localai.example.com/models/import \
+#        -H "Content-Type: application/x-yaml" \
+#        --data-binary @localai/mineru2.5-pro-vllm.yaml
+#
+# Note: When MinerU starts with LOCALAI_AUTO_PROVISION=true, app/bootstrap.py
+# generates and submits this config dynamically from the installed MinerU registry
+# (no manual version bumps required when MinerU updates its VLM checkpoint).
+
+name: MinerU2.5-Pro-2605-1.2B
+backend: vllm-mineru
+description: MinerU2.5-Pro 1.2B VLM for high-accuracy PDF/document parsing via LocalAI vllm-mineru backend
+known_usecases:
+  - FLAG_CHAT
+  - FLAG_VISION
+
+# Explicit artifacts block bypasses LocalAI's hardcoded managedArtifactBackends list
+# so POST /models/import automatically downloads & verifies the HF snapshot directory.
+artifacts:
+  - name: model
+    target: model
+    source:
+      type: huggingface
+      repo: opendatalab/MinerU2.5-Pro-2605-1.2B
+
+parameters:
+  model: opendatalab/MinerU2.5-Pro-2605-1.2B
+  temperature: 0.0
+  top_p: 0.01
+  top_k: 1
+
+# MinerU2.5-Pro is only 1.2B (~2.4GB FP16). Cap VRAM fraction so it plays well with
+# LocalAI's watchdog / memory reclaimer alongside other models.
+gpu_memory_utilization: 0.25
+max_model_len: 16384
+dtype: auto
+enforce_eager: false
+trust_remote_code: false
+
+template:
+  use_tokenizer_template: true
+
+# Passed directly to vLLM AsyncEngineArgs (avoids injecting unsupported audio:1 into Qwen2VL)
+engine_args:
+  limit_mm_per_prompt:
+    image: 1
+    video: 0
+
+# Handled by our custom `vllm-mineru` OCI backend:
+# - skip_special_tokens:false preserves <|box_start|>/<|ref_start|>/<fcel> layout & table tokens
+# - no_repeat_ngram_size:100 enables MinerUNoRepeatNGramLogitsProcessor to stop repetition loops
+options:
+  - "skip_special_tokens:false"
+  - "no_repeat_ngram_size:100"

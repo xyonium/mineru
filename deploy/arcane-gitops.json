@@ -1,0 +1,13 @@
+[
+  {
+    "syncName": "mineru",
+    "projectName": "mineru",
+    "gitRepo": "xyonium-mineru",
+    "branch": "main",
+    "dockerComposePath": "deploy/compose.yaml",
+    "autoSync": true,
+    "syncInterval": 5,
+    "syncDirectory": true,
+    "redeployAfterSync": true
+  }
+]

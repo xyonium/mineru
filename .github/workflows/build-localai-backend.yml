@@ -1,0 +1,101 @@
+name: Build and Push LocalAI vllm-mineru OCI Backend
+
+on:
+  push:
+    branches: [ main ]
+    paths:
+      - 'localai-backend/**'
+      - '.github/workflows/build-localai-backend.yml'
+  pull_request:
+    branches: [ main ]
+    paths:
+      - 'localai-backend/**'
+      - '.github/workflows/build-localai-backend.yml'
+  workflow_dispatch:
+    inputs:
+      cuda12_base_image:
+        description: 'Pinned CUDA 12 LocalAI vLLM backend OCI image'
+        required: false
+        default: 'quay.io/go-skynet/local-ai-backends@sha256:59113a129b4ff8ded8cd8bc4f54da3780016af8f20c0010b8ca452d518fa3b39'
+      cuda13_base_image:
+        description: 'Pinned CUDA 13 LocalAI vLLM backend OCI image'
+        required: false
+        default: 'quay.io/go-skynet/local-ai-backends@sha256:72b7bfee221e646a7b2ac66abf081cadf12f994c48ac2b23cf4279735a73dc09'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - variant: cuda12
+            # Pinned to LocalAI v5.1.1 official cuda12-vllm OCI digest
+            base_image: quay.io/go-skynet/local-ai-backends@sha256:59113a129b4ff8ded8cd8bc4f54da3780016af8f20c0010b8ca452d518fa3b39
+          - variant: cuda13
+            # Pinned to LocalAI v5.1.1 official cuda13-vllm OCI digest
+            base_image: quay.io/go-skynet/local-ai-backends@sha256:72b7bfee221e646a7b2ac66abf081cadf12f994c48ac2b23cf4279735a73dc09
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve base backend image
+        run: |
+          if [ "${{ matrix.variant }}" = "cuda12" ] && [ -n "${{ inputs.cuda12_base_image }}" ]; then
+            echo "BASE_IMAGE=${{ inputs.cuda12_base_image }}" >> "$GITHUB_ENV"
+          elif [ "${{ matrix.variant }}" = "cuda13" ] && [ -n "${{ inputs.cuda13_base_image }}" ]; then
+            echo "BASE_IMAGE=${{ inputs.cuda13_base_image }}" >> "$GITHUB_ENV"
+          else
+            echo "BASE_IMAGE=${{ matrix.base_image }}" >> "$GITHUB_ENV"
+          fi
+
+      - name: Log in to GitHub Container Registry
+        if: github.event_name != 'pull_request'
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Compute lowercase repository name
+        run: echo "IMAGE_REPOSITORY=$(echo ${{ github.repository }} | tr '[:upper:]' '[:lower:]')" >> "$GITHUB_ENV"
+
+      - name: Build and push LocalAI OCI backend (${{ matrix.variant }})
+        uses: docker/build-push-action@v6
+        with:
+          context: ./localai-backend
+          platforms: linux/amd64
+          push: ${{ github.event_name != 'pull_request' }}
+          # LocalAI extracts FROM-scratch OCI backend layers directly; single-platform
+          # image without attestation manifests avoids unpacker compatibility issues.
+          provenance: false
+          sbom: false
+          build-args: |
+            BASE_BACKEND_IMAGE=${{ env.BASE_IMAGE }}
+          tags: |
+            ghcr.io/${{ env.IMAGE_REPOSITORY }}-localai-backend:${{ matrix.variant }}
+            ghcr.io/${{ env.IMAGE_REPOSITORY }}-localai-backend:${{ matrix.variant }}-${{ github.sha }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.description=Custom LocalAI vLLM OCI backend patched for MinerU2.5-Pro (skip_special_tokens=false + V1 NoRepeatNGramLogitsProcessor)
+            org.opencontainers.image.licenses=Apache-2.0
+            org.opencontainers.image.base.name=${{ env.BASE_IMAGE }}
+          # mode=min + ignore-error prevents large 10GB+ CUDA/vLLM layers from overflowing
+          # the GitHub Actions 10GB repo cache and evicting mineru-app cache entries.
+          cache-from: type=gha,scope=localai-backend-${{ matrix.variant }}
+          cache-to: type=gha,mode=min,ignore-error=true,scope=localai-backend-${{ matrix.variant }}

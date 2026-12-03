@@ -1,27 +1,82 @@
-# Use the official vllm image for gpu with Volta、Turing、Ampere、Ada Lovelace、Hopper、Blackwell architecture (7.0 <= Compute Capability <= 12.1)
-# The default base image uses vLLM 0.21.0 with CUDA 13.0. For CUDA 12.9 environments, switch to the commented cu129 image below.
-# Compute Capability version query (https://developer.nvidia.com/cuda-gpus)
-# support x86_64 architecture and ARM(AArch64) architecture
-FROM python:3.10-slim
-# FROM python:3.10-slim
+# Ultra-lightweight MinerU 4.x unified API + WebUI image (CPU / ONNX only)
+# - No PyTorch, no CUDA, no bundled model weights
+# - Native DocVortex support for .doc/.docx/.xls/.xlsx/.ppt/.pptx/.rtf/.odt/.epub/.ofd/.html/.csv
+# - Delegates heavy VLM inference (MinerU2.5-Pro) to LocalAI or any OpenAI-compatible VLM endpoint
+# - Single image supports MINERU_MODE=api | webui | all
 
-# Install libgl for opencv support
+FROM python:3.12-slim
+
+ARG MINERU_VERSION_SPEC="mineru>=4.0,<5"
+
 RUN apt-get update && \
     apt-get install -y --no-install-recommends \
-        libgl1 libglib2.0-0 && \
+        libgl1 \
+        libglib2.0-0 \
+        libgomp1 \
+        curl \
+        tini && \
     apt-get clean && \
     rm -rf /var/lib/apt/lists/*
 
-# Install MinerU 4 with Torch; reuse vLLM from the base image.
-RUN python3 -m pip install --no-cache-dir -U 'mineru[torch]>=4.0,<5' --break-system-packages && \
-    python3 -m pip cache purge
+# Install base MinerU 4.x package only (ONNX + DocVortex + FastAPI V1 API + Gradio WebUI)
+# Deliberately excludes [torch] and [full] extras to keep image lightweight (~1GB).
+ENV PIP_ROOT_USER_ACTION=ignore
+RUN python3 -m pip install --no-cache-dir "${MINERU_VERSION_SPEC}" && \
+    python3 -m pip cache purge && \
+    useradd --uid 10001 --create-home --shell /bin/bash mineru && \
+    mkdir -p /data/mineru /app && \
+    chown -R mineru:mineru /data/mineru /app
 
-# Keep build-time model downloads and runtime selection aligned, including builds without a GPU.
-ENV MINERU_MODEL_SMALL_BACKEND=torch \
-    MINERU_MODEL_VLM_ENGINE=vllm
+ENV PYTHONUNBUFFERED=1 \
+    MINERU_HOME=/data/mineru \
+    MINERU_UPDATE_CHECK_ENABLED=false \
+    MINERU_MODE=all \
+    MINERU_TIER=standard \
+    MINERU_API_HOST=0.0.0.0 \
+    MINERU_API_PORT=8000 \
+    MINERU_API_STARTUP_TIMEOUT=90 \
+    MINERU_API_KEY="" \
+    MINERU_WEBUI_HOST=0.0.0.0 \
+    MINERU_WEBUI_PORT=7860 \
+    MINERU_SMALL_BACKEND=onnx \
+    MINERU_ONNX_DEVICE=cpu \
+    MINERU_MODEL_SOURCE=local \
+    MINERU_AUTO_DOWNLOAD_SMALL_MODELS=true \
+    MINERU_SMALL_MODEL_DOWNLOAD_SOURCE=auto \
+    MINERU_MALLOC_TRIM=true \
+    # LocalAI / remote VLM integration (empty URL by default; set via compose/.env)
+    LOCALAI_URL="" \
+    LOCALAI_API_KEY="" \
+    LOCALAI_AUTO_PROVISION=true \
+    LOCALAI_VLM_BACKEND=vllm-mineru \
+    LOCALAI_VLM_BACKEND_URI="oci://ghcr.io/xyonium/mineru-localai-backend:cuda12" \
+    LOCALAI_ALLOW_UNPATCHED_VLLM=false \
+    LOCALAI_VLM_GPU_MEMORY_UTILIZATION=0.25 \
+    LOCALAI_VLM_MAX_MODEL_LEN=16384 \
+    LOCALAI_VLM_DTYPE=auto \
+    LOCALAI_VLM_NO_REPEAT_NGRAM_SIZE=100 \
+    LOCALAI_VLM_ENFORCE_EAGER=false \
+    LOCALAI_SYNC_WAIT=false \
+    LOCALAI_SYNC_TIMEOUT=900 \
+    LOCALAI_SYNC_REQUIRED=true \
+    LOCALAI_FORCE_REIMPORT=false \
+    # Generic webhook fallback (used when VLM_SYNC_PROVIDER=webhook or VLM_MODEL_SYNC_URL is set)
+    VLM_SYNC_PROVIDER=auto \
+    VLM_MODEL_SYNC_URL="" \
+    VLM_MODEL_SYNC_API_KEY="" \
+    VLM_MODEL_SYNC_ENGINE="" \
+    VLM_MODEL_SYNC_SOURCE=huggingface \
+    VLM_MODEL_SYNC_REQUIRED=false \
+    VLM_MODEL_SYNC_TIMEOUT=60
 
-# Download the Torch bundle and original VLM weights.
-RUN /bin/bash -c "mineru-kit models download --tier standard --small-backend torch --vlm-engine vllm -s huggingface"
+WORKDIR /app
+COPY --chown=mineru:mineru --chmod=755 bootstrap.py entrypoint.sh healthcheck.sh /app/
 
-# Set the entry point to activate the virtual environment and run the command line tool
-ENTRYPOINT ["/bin/bash", "-c", "export MINERU_MODEL_SOURCE=local && exec \"$@\"", "--"]
+USER mineru
+EXPOSE 8000 7860
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=5m --retries=5 \
+    CMD ["/app/healthcheck.sh"]
+
+# -g forwards SIGTERM/SIGINT to the entire process group (including bootstrap.py)
+ENTRYPOINT ["/usr/bin/tini", "-g", "--", "/app/entrypoint.sh"]

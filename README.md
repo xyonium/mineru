@@ -1,2 +1,113 @@
-# mineru
-build mineru docker image without model file
+# MinerU 4.x Lightweight Deployment (LocalAI VLM + Arcane GitOps)
+
+面向私有部署与 **Open WebUI** 的极简 **MinerU 4.x** 解决方案：
+
+1. **极致轻量合一镜像（`ghcr.io/xyonium/mineru-app:latest`）**：
+   - 基于 `python:3.12-slim`，非 root（`uid 10001`）运行，仅安装基础包 `mineru>=4.0,<5`（**不含 PyTorch、不含 CUDA、不内置模型权重**），体积约 1GB；
+   - 单镜像支持 `MINERU_MODE=api | webui | all`，默认 `all` 同时提供 V1 API（`:8000`）与轻量 Gradio WebUI（`:7860`，复用本地 API 不重复占内存），支持 `MINERU_API_KEY` 鉴权与按模式自适应健康检查（`healthcheck.sh`）；
+   - 通过内置 **DocVortex** 原生支持 `.pdf`、图片、`.doc/.docx`、`.xls/.xlsx`、`.ppt/.pptx`、`.rtf`、`.odt/.ods/.odp`、`.epub`、`.ofd`、`.html/.mhtml`、`.csv` 等全量常见办公文档。
+2. **自定义 LocalAI OCI 后端（`ghcr.io/xyonium/mineru-localai-backend:cuda12` / `:cuda13`）**：
+   - 基于 **LocalAI v5.1.1 固定 digest** 的官方 `cuda12-vllm` / `cuda13-vllm` OCI 后端镜像打最小补丁，不改动原有 venv / CUDA 依赖；
+   - 修复原版 LocalAI vLLM 后端无法透传 `skip_special_tokens=false`（会吞掉 `<|box_start|>`/`<|ref_start|>`/`<fcel>` 等版面/表格特殊 token）的问题；
+   - 内置无额外依赖的 vLLM V1 `MinerUNoRepeatNGramLogitsProcessor`（支持抢占恢复重建、幂等 `apply` 与 `n=1` 边界），通过 `options: ["no_repeat_ngram_size:100"]` 防止重复循环；
+   - 让 `MinerU2.5-Pro`（仅 1.2B 参数）直接纳入 **LocalAI 统一显存调度与按需加载/回收**（默认 `gpu_memory_utilization: 0.25`）。
+3. **动态模型版本发现 + 启动自动向 LocalAI 注册/下载**：
+   - `app/bootstrap.py` 启动时直接读取 `mineru.model.registry`，**绝不写死 `2605` 等模型版本号**；
+   - 自动调用 LocalAI v5.x API：先安装并验证 `vllm-mineru` 后端就绪（`POST /api/backends/install-external` → 等待完成并二次核验 `GET /backends`），再导入声明式模型 YAML（`POST /models/import`）触发模型下载与注册；
+   - 同时保留通用 Webhook 接口（`VLM_SYNC_PROVIDER=webhook` + `VLM_MODEL_SYNC_URL`），方便随时对接自定义模型管理服务。
+4. **Arcane GitOps 一键部署（`main` 分支 `deploy/` 目录）**：
+   - Arcane 目录同步以 `deploy/compose.yaml` 所在目录为根，天然只同步 `deploy/` 且与源码/CI 保持同一 commit 追溯，无需单独开 `compose` 分支。
+
+---
+
+## 目录结构
+
+```text
+.
+├── app/                          # 轻量 MinerU 4.x 合一镜像（CPU/ONNX API + WebUI）
+│   ├── Dockerfile
+│   ├── bootstrap.py              # 动态读取模型清单 + 生成 config.yaml + LocalAI 自动注册/下载
+│   ├── entrypoint.sh             # 支持 MINERU_MODE=api | webui | all + MINERU_API_KEY
+│   └── healthcheck.sh            # 按 MINERU_MODE 自适应检测 8000(/v1/health) 或 7860(/)
+├── localai-backend/              # 自定义 LocalAI vLLM OCI 后端（vllm-mineru）
+│   ├── Dockerfile                # 固定 LocalAI v5.1.1 官方 vLLM OCI digest
+│   ├── mineru_logits_processor.py
+│   └── patch_backend.py
+├── localai/                      # LocalAI 模型描述文件（支持手工导入或作参考）
+│   ├── mineru2.5-pro-vllm.yaml   # 推荐：vllm-mineru 后端
+│   └── mineru2.5-pro-llamacpp.yaml # 备选：stock llama-cpp GGUF
+├── deploy/                       # Arcane GitOps 部署目录（Docker Compose >= 2.24）
+│   ├── compose.yaml
+│   ├── .env.example
+│   └── arcane-gitops.json
+└── tests/                        # 单元测试（bootstrap、logits processor、patch_backend、manifests）
+```
+
+---
+
+## Arcane GitOps 一键部署
+
+### 前置步骤（一次性）
+
+1. 在 Arcane 进入 **Git Syncs → Git Repositories → Add Repository**：
+   - **Name**：`xyonium-mineru`（与 [`deploy/arcane-gitops.json`](deploy/arcane-gitops.json) 中的 `gitRepo` 保持一致）
+   - **Repository URL**：`https://github.com/xyonium/mineru`
+2. 进入 **Projects → Create Project → From Git Repo**（或直接在 **Git Syncs → Import .JSON** 导入 [`deploy/arcane-gitops.json`](deploy/arcane-gitops.json)）：
+   - **Branch**：`main`
+   - **Compose File Path**：`deploy/compose.yaml`
+   - **选项**：开启 `Sync Files`、`Auto Sync`、`Redeploy After Sync`
+3. 在 Arcane 项目的 **Environment Variables（Environment Content）** 中填写环境与密钥（**切勿把含密钥的 `deploy/.env` 提交到 Git**；如果密钥含 `$`，按 dotenv 规则转义为 `$$`）：
+   ```env
+   LOCALAI_URL=https://localai.example.com
+   LOCALAI_API_KEY=你的LocalAI密钥（若开启鉴权）
+   MINERU_API_KEY=建议设置API密钥保护8000端口
+   MINERU_API_BIND=0.0.0.0:8000
+   MINERU_WEBUI_BIND=127.0.0.1:7860
+   MINERU_MODE=all
+   MINERU_SMALL_MODEL_DOWNLOAD_SOURCE=modelscope
+   ```
+
+> **安全默认说明**：`deploy/compose.yaml` 默认将端口绑定在 `127.0.0.1`、且 `LOCALAI_URL` 默认为空，避免误暴露公网或误写入陌生实例。
+
+### 首次启动行为
+
+1. 下载轻量 ONNX 小模型到持久化卷 `mineru_data`（仅 `tier=basic`，不下载 VLM 权重）；
+2. 检测 LocalAI 是否已安装 `vllm-mineru`，未安装则自动调用 `POST /api/backends/install-external` 并**等待后端安装完成且二次验证就绪**；
+3. 检测 LocalAI 是否已注册当前 MinerU 对应的 VLM 模型（如 `MinerU2.5-Pro-2605-1.2B`），未注册则自动 `POST /models/import` 触发 LocalAI 后台下载并注册（默认 `LOCALAI_SYNC_WAIT=false` 不阻塞容器健康检查，首次 VLM 请求需等 LocalAI 后台下载完成；若希望启动时同步等完权重下载，设 `LOCALAI_SYNC_WAIT=true` 并调大 `MINERU_HEALTH_START_PERIOD=30m`）；
+4. 启动 MinerU V1 API（`:8000`）与 Gradio WebUI（`:7860`）。
+
+### 升级与模型自动演进
+
+由于 Arcane 的拉取策略在未改 Compose/env 时不会主动重拉同名 `:latest`，推荐在 Arcane 环境变量或 `deploy/.env` 中用不可变 tag / digest 指定 `MINERU_IMAGE`（例如每次构建产出的 `ghcr.io/xyonium/mineru-app:sha-<commit>` 或 `@sha256:...`），变更后触发 Arcane 重新部署。当未来 MinerU 升级新 VLM 版本（如从 `2605` 升至更新版本）时，容器启动脚本会自动向 LocalAI 注册并下载新版本模型。
+
+---
+
+## 手工向 LocalAI 注册（可选）
+
+```bash
+# 1. 安装自定义 vllm-mineru OCI 后端（CUDA 12；CUDA 13 改为 :cuda13）
+curl -X POST https://localai.example.com/api/backends/install-external \
+  -H "Content-Type: application/json" \
+  -d '{"uri":"oci://ghcr.io/xyonium/mineru-localai-backend:cuda12","name":"vllm-mineru","alias":""}'
+
+# 2. 导入模型描述文件并触发下载
+curl -X POST https://localai.example.com/models/import \
+  -H "Content-Type: application/x-yaml" \
+  --data-binary @localai/mineru2.5-pro-vllm.yaml
+```
+
+---
+
+## Open WebUI 对接配置（v0.12.2+）
+
+在 Open WebUI 管理后台 → **Documents（文档）**：
+
+- **Content Extraction Engine**：`MinerU`
+- **Mode**：`Local`
+- **MinerU API URL**：`http://mineru:8000`（或宿主机地址）
+- **MinerU API Key**：与 `MINERU_API_KEY` 一致（若启用）
+- **MinerU Params**：`{"tier": "standard"}`
+- **MinerU File Extensions**：
+  ```text
+  pdf,png,jpg,jpeg,webp,bmp,tif,tiff,doc,docx,xls,xlsx,ppt,pptx,rtf,odt,ods,odp,epub,ofd,html,htm,mhtml,mht
+  ```

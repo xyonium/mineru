@@ -1,0 +1,9 @@
+.git
+.github
+tests
+deploy
+localai
+__pycache__
+.pytest_cache
+*.pyc
+.env

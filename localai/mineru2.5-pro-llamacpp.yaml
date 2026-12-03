@@ -1,0 +1,42 @@
+# Optional Fallback: LocalAI v5.x Model Configuration for MinerU2.5-Pro GGUF (stock llama-cpp backend)
+#
+# Use this if you want to run MinerU2.5-Pro on LocalAI's already-installed `llama-cpp`
+# backend without installing the `vllm-mineru` OCI backend.
+#
+# Caveat: Depending on llama.cpp server special-token decoding behavior, vllm-mineru
+# (mineru2.5-pro-vllm.yaml) is the recommended primary backend for highest layout/table fidelity.
+
+name: MinerU2.5-Pro-2605-1.2B-GGUF
+backend: llama-cpp
+description: MinerU2.5-Pro 1.2B Q8_0 GGUF fallback via stock LocalAI llama-cpp backend
+known_usecases:
+  - FLAG_CHAT
+  - FLAG_VISION
+
+parameters:
+  model: llama-cpp/models/MinerU2.5-Pro-2605-1.2B-Q8_0.gguf
+  temperature: 0.0
+  top_p: 0.01
+  top_k: 1
+
+mmproj: llama-cpp/mmproj/mmproj-MinerU2.5-Pro-2605-1.2B-Q8_0.gguf
+
+download_files:
+  - filename: llama-cpp/models/MinerU2.5-Pro-2605-1.2B-Q8_0.gguf
+    uri: https://huggingface.co/jinzhenj/MinerU2.5-Pro-2605-1.2B-GGUF/resolve/main/MinerU2.5-Pro-2605-1.2B-Q8_0.gguf
+  - filename: llama-cpp/mmproj/mmproj-MinerU2.5-Pro-2605-1.2B-Q8_0.gguf
+    uri: https://huggingface.co/jinzhenj/MinerU2.5-Pro-2605-1.2B-GGUF/resolve/main/mmproj-MinerU2.5-Pro-2605-1.2B-Q8_0.gguf
+
+context_size: 16384
+gpu_layers: 99
+f16: true
+mmap: true
+flash_attention: "true"
+
+template:
+  use_tokenizer_template: true
+
+options:
+  - "use_jinja:true"
+  - "cache_reuse:256"
+  - "parallel:4"

@@ -1,0 +1,10 @@
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+
+# Secrets / local deployment overrides (keep templates tracked)
+.env
+deploy/.env
+!deploy/.env.example
