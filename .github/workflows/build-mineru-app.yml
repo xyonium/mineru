@@ -65,7 +65,8 @@ jobs:
         env:
           SPEC: ${{ inputs.mineru_version_spec || 'mineru>=4.0,<5' }}
         run: |
-          if [[ ! "$SPEC" =~ ^[A-Za-z0-9_.\<\>=!~,\-[:space:]]+$ ]]; then
+          PATTERN='^[A-Za-z0-9_.<>=!~,[:space:]-]+$'
+          if [[ ! "$SPEC" =~ $PATTERN ]]; then
             echo "Invalid MINERU_VERSION_SPEC: $SPEC" >&2
             exit 1
           fi
