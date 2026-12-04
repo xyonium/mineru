@@ -95,6 +95,32 @@ curl -X POST https://localai.example.com/models/import \
   --data-binary @localai/mineru2.5-pro-vllm.yaml
 ```
 
+### 解析档位（tier）：`standard` 是默认上限，`advanced` 需显式开启
+
+MinerU 4.x 的档位不是"买更多模型"，而是同一套模型的不同 effort：
+
+| tier | effort | 含义（`GET /v1/tiers`） |
+| :--- | :--- | :--- |
+| `flash` | flash | Fast local text extraction |
+| `basic` | medium | Basic parsing with local lightweight models |
+| `standard` | high | Standard parsing for most documents |
+| `advanced` | **xhigh** | **Advanced parsing for difficult documents** |
+
+PDF/图片可用的档位由 api-server 的 `--tier` **上限**决定，`entrypoint.sh` 读 `MINERU_TIER`
+（默认 `standard`），因此默认只开放 `flash/basic/standard`。
+
+`auto` 推荐还会额外按硬件封顶（`model/runtime/tier_recommendation.py`）：
+只有当**小模型 ONNX 后端跑在 GPU 上**时才推荐 `advanced`；纯 CPU（本项目默认 `onnx_device: cpu`）
+则 12 核以上封顶 `standard`。这不是缺组件——`advanced` 与 `standard` 用的是同一份模型
+（`model_tier_for_server_tiers()` 把 advanced 映射回 standard 的模型配置），
+差别只在 effort 从 `high` 提到 `xhigh`（更多版面/图片/公式处理）。
+
+想对疑难文档要最好结果，显式抬上限即可（不需要 GPU 给 ONNX）：
+
+```yaml
+MINERU_TIER: "advanced"     # 代价：解析更慢
+```
+
 ### VLM 地址：走内网，别绕 Traefik
 
 `MINERU_MODEL_VLM_SERVER_URL` 默认指向 `http://gpu.savorcare.com:8080/v1`（与 LocalAI 同机时走内网）。
