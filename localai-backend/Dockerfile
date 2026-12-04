@@ -113,11 +113,11 @@ RUN set -eux; \
       from vllm.engine.arg_utils import AsyncEngineArgs; \
       [ast.parse(pathlib.Path(p).read_text(encoding="utf-8"), filename=p) for p in ("/backend/backend.py", "/backend/mineru_logits_processor.py")]; \
       assert torch.__version__ == "'"${TORCH_VERSION}"'", f"Unexpected torch: {torch.__version__}"; \
-      archs = torch.cuda.get_arch_list(); \
-      assert "sm_70" in archs, f"Missing sm_70 (V100) in torch archs: {archs}"; \
+      arch_flags = (torch._C._cuda_getArchFlags() or "").split(); \
+      assert "sm_70" in arch_flags, f"Missing sm_70 (V100) in torch arch flags: {arch_flags}"; \
       assert vllm.__version__ == "'"${VLLM_VERSION}"'", f"Unexpected vllm: {vllm.__version__}"; \
       assert hasattr(AsyncEngineArgs, "logits_processors"), "Missing AsyncEngineArgs.logits_processors"; \
-      print("VERIFIED CU129/V100 BACKEND:", torch.__version__, archs, "vllm=", vllm.__version__, "grpc=", grpc.__version__)' ; \
+      print("VERIFIED CU129/V100 BACKEND:", torch.__version__, arch_flags, "vllm=", vllm.__version__, "grpc=", grpc.__version__)' ; \
     # 6. Restore relocatable portable venv symlinks, pyvenv.cfg, and shebangs
     ln -sf ../../python/bin/python3 /backend/venv/bin/python3; \
     ln -sf python3 /backend/venv/bin/python; \
