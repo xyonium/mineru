@@ -1,0 +1,53 @@
+# Traefik file-provider router for MinerU 4.x (V1 API + WebUI) running on 192.168.254.70
+#
+# Drop this file into the Traefik dynamic-config directory on the Traefik host,
+# next to the existing `localai` entry (e.g. /etc/traefik/dynamic/mineru.yml).
+#
+# Deliberately does NOT set a certResolver: routers use the default TLS store so
+# the certificate already configured for the other services is reused. Traefik's
+# default certificate is served when no resolver matches the SNI.
+#
+# Ports published by docker/compose on the MinerU host:
+#   8800 -> MinerU V1 API  (what Open WebUI talks to)
+#   7860 -> MinerU WebUI   (Gradio UI for humans)
+
+http:
+  routers:
+    # --- WebUI for humans -------------------------------------------------
+    mineru:
+      rule: "Host(`mineru.savorcare.com`)"
+      entryPoints:
+        - websecure
+      service: mineru-webui
+      tls: {}
+
+    mineru-http:
+      rule: "Host(`mineru.savorcare.com`)"
+      entryPoints:
+        - web
+      service: mineru-webui
+
+    # --- V1 API for Open WebUI / integrations -----------------------------
+    mineru-api:
+      rule: "Host(`mineru-api.savorcare.com`)"
+      entryPoints:
+        - websecure
+      service: mineru-api
+      tls: {}
+
+    mineru-api-http:
+      rule: "Host(`mineru-api.savorcare.com`)"
+      entryPoints:
+        - web
+      service: mineru-api
+
+  services:
+    mineru-webui:
+      loadBalancer:
+        servers:
+          - url: "http://192.168.254.70:7860"
+
+    mineru-api:
+      loadBalancer:
+        servers:
+          - url: "http://192.168.254.70:8800"

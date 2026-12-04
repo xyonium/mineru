@@ -94,3 +94,15 @@ def test_repo_hygiene_dockerfiles_workflows_and_shell_scripts():
     for script in (REPO_ROOT / "app" / "entrypoint.sh", REPO_ROOT / "app" / "healthcheck.sh"):
         res = subprocess.run(["bash", "-n", str(script)], capture_output=True, text=True)
         assert res.returncode == 0, f"{script}: {res.stderr}"
+
+def test_traefik_file_provider_config():
+    cfg = yaml.safe_load((REPO_ROOT / "deploy" / "traefik" / "mineru.yml").read_text(encoding="utf-8"))
+    routers = cfg["http"]["routers"]
+    services = cfg["http"]["services"]
+    assert routers["mineru"]["rule"] == "Host(`mineru.savorcare.com`)"
+    assert routers["mineru"]["entryPoints"] == ["websecure"]
+    # No certResolver: must reuse the default TLS store
+    assert routers["mineru"]["tls"] == {}
+    assert "certResolver" not in routers["mineru"]["tls"]
+    assert services["mineru-api"]["loadBalancer"]["servers"][0]["url"] == "http://192.168.254.70:8800"
+    assert services["mineru-webui"]["loadBalancer"]["servers"][0]["url"] == "http://192.168.254.70:7860"
