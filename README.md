@@ -112,11 +112,15 @@ curl -X POST https://localai.example.com/models/import \
 # 在 Docker 宿主机上执行；4 连接 × 32 MB 分块在 ghcr 上表现最好
 python3 scripts/install_localai_backend_fast.py \
   --image xyonium/mineru-localai-backend:cuda12 \
-  --target /var/lib/docker/volumes/localai_backends/_data/vllm-mineru \
+  --target /backends/vllm-mineru \
+  --docker-volume localai_backends \
   --workdir /var/tmp/mineru-pull \
   --connections 4 --chunk-mb 32 \
   --restart localai-api-1
 ```
+
+`--docker-volume` 会让脚本通过一个临时容器解包到 Docker 卷（宿主机上 `/backends` 属于 root，
+普通用户无法直接写入），并把属主改成 LocalAI 的 `10001:10001`。
 
 中断后重新执行会自动复用已下载的分块（可续传）。
 

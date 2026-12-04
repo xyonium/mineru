@@ -232,6 +232,14 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--chunk-mb", type=int, default=16, help="size of each ranged request in MB")
     parser.add_argument("--registry", default=DEFAULT_REGISTRY, help="default registry when the ref omits one")
     parser.add_argument("--restart", metavar="CONTAINER", help="docker container to restart afterwards")
+    parser.add_argument(
+        "--docker-volume",
+        help="extract through a helper container into this Docker volume instead of writing --target "
+        "directly (needed when /backends is root-owned on the host, e.g. localai_backends)",
+    )
+    parser.add_argument("--helper-image", default="python:3.12-slim", help="image used for --docker-volume extraction")
+    parser.add_argument("--owner-uid", type=int, default=10001)
+    parser.add_argument("--owner-gid", type=int, default=10001)
     parser.add_argument("--keep-workdir", action="store_true")
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args(argv)
@@ -263,46 +271,69 @@ def main(argv: list[str] | None = None) -> int:
         log("dry run complete")
         return 0
 
-    if target.exists():
-        backup = target.with_name(target.name + ".bak")
-        if backup.exists():
-            shutil.rmtree(backup, ignore_errors=True)
-        log(f"backing up existing backend to {backup}")
-        shutil.copytree(target, backup, symlinks=True)
-        shutil.rmtree(target)
-    target.mkdir(parents=True, exist_ok=True)
+    config_digest = manifest.get("config", {}).get("digest", "")
+    image_uri = f"{registry_host}/{repository}:{tag}"
 
-    log(f"extracting into {target}")
-    for blob in blobs:
-        apply_layer(blob, target)
+    if args.docker_volume:
+        extractor = Path(__file__).with_name("extract_oci_layers.py")
+        if not extractor.exists():
+            raise SystemExit(f"extract_oci_layers.py not found next to this script ({extractor})")
+        log(f"extracting into docker volume {args.docker_volume} via {args.helper_image}")
+        cmd = [
+            "docker", "run", "--rm",
+            "-v", f"{work}:/src:ro",
+            "-v", f"{args.docker_volume}:/backends",
+            "-v", f"{extractor}:/extract.py:ro",
+            "-e", f"TARGET_NAME={Path(args.target).name}",
+            "-e", f"IMAGE_URI={image_uri}",
+            "-e", f"CONFIG_DIGEST={config_digest}",
+            "-e", f"OWNER_UID={args.owner_uid}",
+            "-e", f"OWNER_GID={args.owner_gid}",
+            args.helper_image, "python3", "/extract.py",
+            *[f"/src/{blob.name}" for blob in blobs],
+        ]
+        subprocess.run(cmd, check=True)
+    else:
+        if target.exists():
+            backup = target.with_name(target.name + ".bak")
+            if backup.exists():
+                shutil.rmtree(backup, ignore_errors=True)
+            log(f"backing up existing backend to {backup}")
+            shutil.copytree(target, backup, symlinks=True)
+            shutil.rmtree(target)
+        target.mkdir(parents=True, exist_ok=True)
 
-    run_sh = target / "run.sh"
-    if run_sh.exists():
-        run_sh.chmod(run_sh.stat().st_mode | 0o111)
+        log(f"extracting into {target}")
+        for blob in blobs:
+            apply_layer(blob, target)
 
-    metadata = {
-        "name": target.name,
-        "alias": target.name,
-        "uri": f"{registry_host}/{repository}:{tag}",
-        "gallery_url": f"oci://{registry_host}/{repository}:{tag}",
-        "installed_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-        "digest": manifest.get("config", {}).get("digest", ""),
-    }
-    (target / "metadata.json").write_text(json.dumps(metadata, indent=2) + "\n", encoding="utf-8")
-    log(f"wrote {target / 'metadata.json'}")
+        run_sh = target / "run.sh"
+        if run_sh.exists():
+            run_sh.chmod(run_sh.stat().st_mode | 0o111)
 
-    venv_python = target / "venv" / "bin" / "python"
-    if venv_python.exists() or venv_python.is_symlink():
-        verify = subprocess.run(
-            [str(venv_python), "-c", "import torch, vllm; print(torch.__version__, vllm.__version__)"],
-            capture_output=True,
-            text=True,
-            cwd=str(target),
-            env={**os.environ, "PYTHONPATH": str(target)},
-        )
-        log(f"venv check: {verify.stdout.strip() or verify.stderr.strip()[:300]}")
-        if verify.returncode != 0:
-            log("WARNING: venv python cannot import torch/vllm; inspect before use")
+        metadata = {
+            "name": target.name,
+            "alias": target.name,
+            "uri": image_uri,
+            "gallery_url": f"oci://{image_uri}",
+            "installed_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            "digest": config_digest,
+        }
+        (target / "metadata.json").write_text(json.dumps(metadata, indent=2) + "\n", encoding="utf-8")
+        log(f"wrote {target / 'metadata.json'}")
+
+        venv_python = target / "venv" / "bin" / "python"
+        if venv_python.exists() or venv_python.is_symlink():
+            verify = subprocess.run(
+                [str(venv_python), "-c", "import torch, vllm; print(torch.__version__, vllm.__version__)"],
+                capture_output=True,
+                text=True,
+                cwd=str(target),
+                env={**os.environ, "PYTHONPATH": str(target)},
+            )
+            log(f"venv check: {verify.stdout.strip() or verify.stderr.strip()[:300]}")
+            if verify.returncode != 0:
+                log("WARNING: venv python cannot import torch/vllm; inspect before use")
 
     if args.restart:
         log(f"restarting container {args.restart}")
