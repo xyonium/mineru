@@ -95,6 +95,32 @@ curl -X POST https://localai.example.com/models/import \
   --data-binary @localai/mineru2.5-pro-vllm.yaml
 ```
 
+### ⚠️ 安装大后端镜像时的两个坑
+
+1. **不要用缓存代理（如 `jcr.*`）安装后端。** 后端镜像含一个 ~6 GB 的层，代理通常在下载该层时返回
+   `504 Gateway Timeout`，安装失败。
+2. **失败会连带删除旧后端。** LocalAI 的 `InstallBackend` 会先清空目标目录再下载，一旦下载失败，
+   原本可用的 `/backends/vllm-mineru` 就消失了（表现为 MinerU 解析全部报错）。所以升级前请先备份：
+
+   ```bash
+   sudo cp -a /var/lib/docker/volumes/localai_backends/_data/vllm-mineru{,.bak}
+   ```
+
+如果 ghcr 直连太慢或安装失败，用仓库自带的可续传并行下载器（实测比单连接快 3–10 倍）：
+
+```bash
+# 在 Docker 宿主机上执行；4 连接 × 32 MB 分块在 ghcr 上表现最好
+python3 scripts/install_localai_backend_fast.py \
+  --image xyonium/mineru-localai-backend:cuda12 \
+  --target /var/lib/docker/volumes/localai_backends/_data/vllm-mineru \
+  --workdir /var/tmp/mineru-pull \
+  --connections 4 --chunk-mb 32 \
+  --restart localai-api-1
+```
+
+中断后重新执行会自动复用已下载的分块（可续传）。
+
+
 ---
 
 ## Open WebUI 对接配置（v0.12.2+）
