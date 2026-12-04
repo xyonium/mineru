@@ -95,6 +95,20 @@ curl -X POST https://localai.example.com/models/import \
   --data-binary @localai/mineru2.5-pro-vllm.yaml
 ```
 
+### VLM 地址：走内网，别绕 Traefik
+
+`MINERU_MODEL_VLM_SERVER_URL` 默认指向 `http://gpu.savorcare.com:8080/v1`（与 LocalAI 同机时走内网）。
+实测每请求延迟：
+
+| 地址 | 延迟 |
+| :--- | ---: |
+| `https://localai.savorcare.com/v1`（经 Traefik） | **24–25 ms** |
+| `http://gpu.savorcare.com:8080/v1`（内网 DNS） | **3.9 ms** |
+| `http://192.168.254.70:8080/v1`（直连 IP） | 0.9 ms |
+
+一页文档会发起几十到上百次 VLM 请求，所以默认值取内网 DNS 名——比公网快 6 倍，
+又不会因为 IP 变动而失效。设成空字符串则回落到 `${LOCALAI_URL}/v1`。
+
 ### 镜像体积说明
 
 `cuda12` 后端曾因 `FROM scratch + COPY` 重新打包而膨胀到 **7.56 GB**。现在在构建期裁掉了
