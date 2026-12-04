@@ -139,6 +139,22 @@ python3 scripts/install_localai_backend_fast.py \
 
 中断后重新执行会自动复用已下载的分块（可续传）。
 
+#### 当本机到 `ghcr` 的 CDN 被墙/超时时
+
+ghcr 的 blob 会 307 跳到 `pkg-containers.githubusercontent.com`，有些机器到这个域是
+0 B/s（API 域却是通的）。如果另一台内网机器能下，就在那边下载、再走 LAN 送过去：
+
+```bash
+# A 机（能下）：只下载并校验
+python3 scripts/install_localai_backend_fast.py \
+  --image xyonium/mineru-localai-backend:cuda12 --target /tmp/unused \
+  --workdir /var/tmp/mineru-pull --connections 4 --chunk-mb 32 --download-only
+
+# A 机：等待下载完成后自动 rsync 到 B 机并解包重启 LocalAI
+bash scripts/handoff_backend_to_gpu.sh
+```
+
+
 
 ---
 

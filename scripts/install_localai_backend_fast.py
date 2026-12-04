@@ -50,6 +50,7 @@ MANIFEST_ACCEPT = ", ".join(
     ]
 )
 CHUNK = 16 * 1024 * 1024
+READ_TIMEOUT = 45  # seconds; ghcr sometimes stalls mid-range, fail fast and resume
 
 
 def log(msg: str) -> None:
@@ -113,7 +114,7 @@ class Registry:
         while pos <= end:
             req = self._request(url, repository, headers={"Range": f"bytes={pos}-{end}"})
             try:
-                with urllib.request.urlopen(req, timeout=300) as resp:
+                with urllib.request.urlopen(req, timeout=READ_TIMEOUT) as resp:
                     while True:
                         block = resp.read(1024 * 1024)
                         if not block:
@@ -242,6 +243,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--owner-gid", type=int, default=10001)
     parser.add_argument("--keep-workdir", action="store_true")
     parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument(
+        "--download-only",
+        action="store_true",
+        help="download and verify layers into --workdir, then exit (extract on the target host later)",
+    )
     args = parser.parse_args(argv)
 
     global CHUNK
@@ -269,6 +275,12 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.dry_run:
         log("dry run complete")
+        return 0
+
+    if args.download_only:
+        log(f"download-only: layers verified in {work}")
+        for blob in blobs:
+            log(f"  {blob} ({blob.stat().st_size / 1e6:.1f} MB)")
         return 0
 
     config_digest = manifest.get("config", {}).get("digest", "")
