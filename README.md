@@ -6,7 +6,7 @@
    - 基于 `python:3.12-slim`，非 root（`uid 10001`）运行，仅安装基础包 `mineru>=4.0,<5`（**不含 PyTorch、不含 CUDA、不内置模型权重**），体积约 1GB；
    - 单镜像支持 `MINERU_MODE=api | webui | all`，默认 `all` 同时提供 V1 API（`:8000`）与轻量 Gradio WebUI（`:7860`，复用本地 API 不重复占内存），支持 `MINERU_API_KEY` 鉴权与按模式自适应健康检查（`healthcheck.sh`）；
    - 通过内置 **DocVortex** 原生支持 `.pdf`、图片、`.doc/.docx`、`.xls/.xlsx`、`.ppt/.pptx`、`.rtf`、`.odt/.ods/.odp`、`.epub`、`.ofd`、`.html/.mhtml`、`.csv` 等全量常见办公文档。
-2. **自定义 LocalAI OCI 后端（`ghcr.io/xyonium/mineru-localai-backend:cuda12` / `:cuda12-v100` / `:cuda13`）**：
+2. **自定义 LocalAI OCI 后端（`ghcr.io/xyonium/mineru-localai-backend:cuda12` / `:cuda12-v100` / `:cuda13`，`cuda12` 约 5.8 GB）**：
    - **`:cuda12`（同 `:cuda12-v100` / `:cu129`）**：基于 LocalAI v5.1.1 固定 digest，**修复上游 `cuda12-vllm` 误装 `torch 2.13.0+cu130` 导致 V100（`sm_70`）及 CUDA 12.9 驱动无法启动的问题**，在 CI 构建阶段直接固化 `torch==2.10.0+cu129` + `torchvision==0.25.0+cu129` + `torchaudio==2.10.0+cu129` + `vllm==0.19.1`（覆盖 `sm_70..sm_120`，并清理残留 `cu130` 轮子），构建期即在后端自带 venv 中校验 `sm_70` 与真实 import；
    - **`:cuda13`**：面向 CUDA 13 驱动的 `~50KB` 增量叠加层；
    - 两版均内置：`skip_special_tokens:false` 透传、无额外依赖的 vLLM V1 `MinerUNoRepeatNGramLogitsProcessor`（支持抢占恢复重建/截断回滚/幂等/`n=1`）、以及修复旧 OCI 镜像默认 `max_tokens=200` 截断。
@@ -94,6 +94,21 @@ curl -X POST https://localai.example.com/models/import \
   -H "Content-Type: application/x-yaml" \
   --data-binary @localai/mineru2.5-pro-vllm.yaml
 ```
+
+### 镜像体积说明
+
+`cuda12` 后端曾因 `FROM scratch + COPY` 重新打包而膨胀到 **7.56 GB**。现在在构建期裁掉了
+下面这些**已验证可安全删除**的内容，降到 **5.79 GB（约 -23%）**：
+
+| 裁掉的内容 | 未压缩体积 | 说明 |
+| :--- | ---: | :--- |
+| `/lib`（上游打包的 CUDA 12.8 运行库副本） | 2.2 GB | venv 里的 `nvidia-*` wheel 已提供同等库；实测推理无需它 |
+| `flashinfer_cubin` | 1.1 GB | 只含 `sm_75+` 预编译 kernel；V100（`sm_70`）走 Triton 路径 |
+| `torch/include`、`torch/share/cmake`、`*.a`、`__pycache__`/`*.pyc` | 约 0.3 GB | 仅构建期需要 |
+
+**不能删的**（删掉后 `import torch` 直接报 `ImportError: libxxx.so`，已逐项实测）：
+`cusparselt`、`nccl`、`nvshmem`、`cudnn`、`cublas`、`cusparse`、`cusolver`、`cufft`、
+`nvrtc`、`nvjitlink`、`curand`、`cuda_runtime`、`cupti`、`cufile`。
 
 ### ⚠️ 安装大后端镜像时的两个坑
 
