@@ -8,6 +8,8 @@ fi
 
 python3 /app/bootstrap.py
 
+echo "[entrypoint] mineru-app wrapper v${MINERU_WRAPPER_VERSION:-unknown} starting (mode=${MINERU_MODE:-all})"
+
 # MinerU 4.x treats even empty MINERU_* env vars (e.g. MINERU_MODEL_VLM_SERVER_URL=""
 # injected by Docker Compose) as explicit overrides over config.yaml, wiping the
 # generated remote VLM settings or failing Pydantic bool validation.

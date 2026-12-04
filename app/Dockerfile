@@ -28,6 +28,7 @@ RUN python3 -m pip install --no-cache-dir "${MINERU_VERSION_SPEC}" && \
     chown -R mineru:mineru /data/mineru /app
 
 ENV PYTHONUNBUFFERED=1 \
+    MINERU_WRAPPER_VERSION=4 \
     MINERU_HOME=/data/mineru \
     MINERU_UPDATE_CHECK_ENABLED=false \
     MINERU_MODE=all \
