@@ -107,7 +107,24 @@ def write_private_file(path: Path, content: str) -> None:
         raise
 
 
+def sanitize_empty_mineru_env() -> list[str]:
+    """Remove empty MINERU_* env vars so MinerU 4.x does not override config.yaml with ''.
+
+    MinerU 4.x's `_collect_env_overrides()` maps every present `MINERU_*` env var
+    (even when empty string '') onto its Pydantic Config, which wipes generated
+    `model.vlm.server_url` / `model.vlm.model` and breaks bool fields like
+    `llm_aided.enable_thinking`.
+    """
+    removed: list[str] = []
+    for key in list(os.environ.keys()):
+        if key.startswith("MINERU_") and os.environ.get(key) == "":
+            del os.environ[key]
+            removed.append(key)
+    return removed
+
+
 def _load_mineru_registry() -> tuple[str, Any, Any]:
+    sanitize_empty_mineru_env()
     from mineru.model.registry import small_model_repo, vlm_model_repo
     from mineru.version import __version__ as mineru_version
 
@@ -221,7 +238,9 @@ def write_config(mineru_home: Path, vlm_manifest: dict[str, Any]) -> Path:
             "small_backend": small_backend,
             "onnx_device": onnx_device,
             "vlm": {
-                "engine": vlm_manifest["engine"],
+                # When delegating VLM to a remote server_url, keep local engine as `auto`
+                # so this lightweight CPU container never asserts local `vllm` is installed.
+                "engine": "auto" if vlm_server_url else vlm_manifest["engine"],
             },
         }
     }

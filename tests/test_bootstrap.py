@@ -140,6 +140,7 @@ def test_write_config_permissions_priority_and_no_secret_in_logs(tmp_path, monke
     cfg = yaml.safe_load(cfg_path.read_text(encoding="utf-8"))
 
     assert cfg["model"]["small_backend"] == "onnx"
+    assert cfg["model"]["vlm"]["engine"] == "auto"
     assert cfg["model"]["vlm"]["server_url"] == "https://user:topsecret@localai.example.com/v1"
     assert cfg["model"]["vlm"]["api_key"] == "explicit-override-key-456"
     assert cfg["model"]["vlm"]["model"] == "MinerU2.5-Pro-2605-1.2B"
@@ -452,4 +453,22 @@ def test_write_config_llm_aided_and_local_files_mode(tmp_path, monkeypatch):
     assert localai_cfg["parameters"]["model"] == "MinerU2.5-Pro-2605-1.2B"
     assert localai_cfg["dtype"] == "float16"
     assert localai_cfg["enforce_eager"] is True
+
+
+def test_sanitize_empty_mineru_env_strips_only_empty_mineru_vars(monkeypatch):
+    bootstrap = load_bootstrap_module()
+    monkeypatch.setenv("MINERU_MODEL_VLM_SERVER_URL", "")
+    monkeypatch.setenv("MINERU_LLM_AIDED_ENABLE_THINKING", "")
+    monkeypatch.setenv("MINERU_HOME", "/data/mineru")
+    monkeypatch.setenv("OTHER_EMPTY_VAR", "")
+
+    removed = bootstrap.sanitize_empty_mineru_env()
+    assert "MINERU_MODEL_VLM_SERVER_URL" in removed
+    assert "MINERU_LLM_AIDED_ENABLE_THINKING" in removed
+    assert "MINERU_HOME" not in removed
+    assert "OTHER_EMPTY_VAR" not in removed
+    assert "MINERU_MODEL_VLM_SERVER_URL" not in bootstrap.os.environ
+    assert bootstrap.os.environ["MINERU_HOME"] == "/data/mineru"
+    assert bootstrap.os.environ["OTHER_EMPTY_VAR"] == ""
+
 

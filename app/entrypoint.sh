@@ -8,6 +8,16 @@ fi
 
 python3 /app/bootstrap.py
 
+# MinerU 4.x treats even empty MINERU_* env vars (e.g. MINERU_MODEL_VLM_SERVER_URL=""
+# injected by Docker Compose) as explicit overrides over config.yaml, wiping the
+# generated remote VLM settings or failing Pydantic bool validation.
+# Strip all empty MINERU_* variables before launching mineru-kit.
+for _var in "${!MINERU_@}"; do
+  if [ -z "${!_var}" ]; then
+    unset "$_var"
+  fi
+done
+
 MODE="${MINERU_MODE:-all}"
 API_HOST="${MINERU_API_HOST:-0.0.0.0}"
 API_PORT="${MINERU_API_PORT:-8000}"
