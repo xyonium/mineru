@@ -6,11 +6,10 @@
    - 基于 `python:3.12-slim`，非 root（`uid 10001`）运行，仅安装基础包 `mineru>=4.0,<5`（**不含 PyTorch、不含 CUDA、不内置模型权重**），体积约 1GB；
    - 单镜像支持 `MINERU_MODE=api | webui | all`，默认 `all` 同时提供 V1 API（`:8000`）与轻量 Gradio WebUI（`:7860`，复用本地 API 不重复占内存），支持 `MINERU_API_KEY` 鉴权与按模式自适应健康检查（`healthcheck.sh`）；
    - 通过内置 **DocVortex** 原生支持 `.pdf`、图片、`.doc/.docx`、`.xls/.xlsx`、`.ppt/.pptx`、`.rtf`、`.odt/.ods/.odp`、`.epub`、`.ofd`、`.html/.mhtml`、`.csv` 等全量常见办公文档。
-2. **自定义 LocalAI OCI 后端（`ghcr.io/xyonium/mineru-localai-backend:cuda12` / `:cuda13`）**：
-   - 基于 **LocalAI v5.1.1 固定 digest** 的官方 `cuda12-vllm` / `cuda13-vllm` OCI 后端镜像打最小补丁，不改动原有 venv / CUDA 依赖；
-   - 修复原版 LocalAI vLLM 后端无法透传 `skip_special_tokens=false`（会吞掉 `<|box_start|>`/`<|ref_start|>`/`<fcel>` 等版面/表格特殊 token）的问题；
-   - 内置无额外依赖的 vLLM V1 `MinerUNoRepeatNGramLogitsProcessor`（支持抢占恢复重建、幂等 `apply` 与 `n=1` 边界），通过 `options: ["no_repeat_ngram_size:100"]` 防止重复循环；
-   - 让 `MinerU2.5-Pro`（仅 1.2B 参数）直接纳入 **LocalAI 统一显存调度与按需加载/回收**（默认 `gpu_memory_utilization: 0.25`）。
+2. **自定义 LocalAI OCI 后端（`ghcr.io/xyonium/mineru-localai-backend:cuda12` / `:cuda12-v100` / `:cuda13`）**：
+   - **`:cuda12`（同 `:cuda12-v100` / `:cu129`）**：基于 LocalAI v5.1.1 固定 digest，**修复上游 `cuda12-vllm` 误装 `torch 2.13.0+cu130` 导致 V100（`sm_70`）及 CUDA 12.9 驱动无法启动的问题**，在 CI 构建阶段直接固化 `torch==2.10.0+cu129` + `torchvision==0.25.0+cu129` + `torchaudio==2.10.0+cu129` + `vllm==0.19.1`（覆盖 `sm_70..sm_120`，并清理残留 `cu130` 轮子），构建期即在后端自带 venv 中校验 `sm_70` 与真实 import；
+   - **`:cuda13`**：面向 CUDA 13 驱动的 `~50KB` 增量叠加层；
+   - 两版均内置：`skip_special_tokens:false` 透传、无额外依赖的 vLLM V1 `MinerUNoRepeatNGramLogitsProcessor`（支持抢占恢复重建/截断回滚/幂等/`n=1`）、以及修复旧 OCI 镜像默认 `max_tokens=200` 截断。
 3. **动态模型版本发现 + 启动自动向 LocalAI 注册/下载**：
    - `app/bootstrap.py` 启动时直接读取 `mineru.model.registry`，**绝不写死 `2605` 等模型版本号**；
    - 自动调用 LocalAI v5.x API：先安装并验证 `vllm-mineru` 后端就绪（`POST /api/backends/install-external` → 等待完成并二次核验 `GET /backends`），再导入声明式模型 YAML（`POST /models/import`）触发模型下载与注册；

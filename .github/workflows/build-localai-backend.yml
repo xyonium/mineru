@@ -41,17 +41,21 @@ jobs:
       matrix:
         include:
           - variant: cuda12
-            # Pinned to LocalAI v5.1.1 official cuda12-vllm OCI digest
+            target: cu129
+            extra_tags: cuda12-v100,cu129
+            # Pinned to LocalAI v5.1.1 official cuda12-vllm OCI digest, rebuilt with torch==2.10.0+cu129 (sm_70..sm_120) + vllm==0.19.1
             base_image: quay.io/go-skynet/local-ai-backends@sha256:59113a129b4ff8ded8cd8bc4f54da3780016af8f20c0010b8ca452d518fa3b39
           - variant: cuda13
-            # Pinned to LocalAI v5.1.1 official cuda13-vllm OCI digest
+            target: overlay
+            extra_tags: ""
+            # Pinned to LocalAI v5.1.1 official cuda13-vllm OCI digest (50KB overlay)
             base_image: quay.io/go-skynet/local-ai-backends@sha256:72b7bfee221e646a7b2ac66abf081cadf12f994c48ac2b23cf4279735a73dc09
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Resolve base backend image
+      - name: Resolve base image and tags
         run: |
           if [ "${{ matrix.variant }}" = "cuda12" ] && [ -n "${{ inputs.cuda12_base_image }}" ]; then
             echo "BASE_IMAGE=${{ inputs.cuda12_base_image }}" >> "$GITHUB_ENV"
@@ -60,6 +64,16 @@ jobs:
           else
             echo "BASE_IMAGE=${{ matrix.base_image }}" >> "$GITHUB_ENV"
           fi
+
+          REPO=$(echo "${{ github.repository }}" | tr '[:upper:]' '[:lower:]')
+          TAGS="ghcr.io/${REPO}-localai-backend:${{ matrix.variant }},ghcr.io/${REPO}-localai-backend:${{ matrix.variant }}-${{ github.sha }}"
+          if [ -n "${{ matrix.extra_tags }}" ]; then
+            IFS=',' read -ra EXTRAS <<< "${{ matrix.extra_tags }}"
+            for t in "${EXTRAS[@]}"; do
+              TAGS="${TAGS},ghcr.io/${REPO}-localai-backend:${t}"
+            done
+          fi
+          echo "IMAGE_TAGS=${TAGS}" >> "$GITHUB_ENV"
 
       - name: Log in to GitHub Container Registry
         if: github.event_name != 'pull_request'
@@ -72,13 +86,11 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
 
-      - name: Compute lowercase repository name
-        run: echo "IMAGE_REPOSITORY=$(echo ${{ github.repository }} | tr '[:upper:]' '[:lower:]')" >> "$GITHUB_ENV"
-
-      - name: Build and push LocalAI OCI backend (${{ matrix.variant }})
+      - name: Build and push LocalAI OCI backend (${{ matrix.variant }} / ${{ matrix.target }})
         uses: docker/build-push-action@v6
         with:
           context: ./localai-backend
+          target: ${{ matrix.target }}
           platforms: linux/amd64
           push: ${{ github.event_name != 'pull_request' }}
           # LocalAI extracts FROM-scratch OCI backend layers directly; single-platform
@@ -87,15 +99,9 @@ jobs:
           sbom: false
           build-args: |
             BASE_BACKEND_IMAGE=${{ env.BASE_IMAGE }}
-          tags: |
-            ghcr.io/${{ env.IMAGE_REPOSITORY }}-localai-backend:${{ matrix.variant }}
-            ghcr.io/${{ env.IMAGE_REPOSITORY }}-localai-backend:${{ matrix.variant }}-${{ github.sha }}
+          tags: ${{ env.IMAGE_TAGS }}
           labels: |
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
-            org.opencontainers.image.description=Custom LocalAI vLLM OCI backend patched for MinerU2.5-Pro (skip_special_tokens=false + V1 NoRepeatNGramLogitsProcessor)
+            org.opencontainers.image.description=Custom LocalAI vLLM OCI backend patched for MinerU2.5-Pro (cuda12=torch 2.10.0+cu129 sm_70..sm_120 + vllm 0.19.1; cuda13=overlay)
             org.opencontainers.image.licenses=Apache-2.0
             org.opencontainers.image.base.name=${{ env.BASE_IMAGE }}
-          # mode=min + ignore-error prevents large 10GB+ CUDA/vLLM layers from overflowing
-          # the GitHub Actions 10GB repo cache and evicting mineru-app cache entries.
-          cache-from: type=gha,scope=localai-backend-${{ matrix.variant }}
-          cache-to: type=gha,mode=min,ignore-error=true,scope=localai-backend-${{ matrix.variant }}

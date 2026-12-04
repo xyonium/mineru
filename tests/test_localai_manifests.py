@@ -68,9 +68,12 @@ def test_repo_hygiene_dockerfiles_workflows_and_shell_scripts():
     assert (REPO_ROOT / ".dockerignore").exists()
     assert "deploy/.env" in (REPO_ROOT / ".gitignore").read_text(encoding="utf-8")
 
-    # LocalAI backend Dockerfile must pin upstream OCI digest and NOT ship metadata.json
+    # LocalAI backend Dockerfile must pin upstream OCI digest, support cu129/V100 sm_70, and NOT ship metadata.json
     backend_df = (REPO_ROOT / "localai-backend" / "Dockerfile").read_text(encoding="utf-8")
     assert "@sha256:" in backend_df
+    assert "2.10.0+cu129" in backend_df
+    assert "0.19.1" in backend_df
+    assert '"sm_70"' in backend_df
     assert not (REPO_ROOT / "localai-backend" / "metadata.json").exists()
 
     # App Dockerfile must run non-root with tini -g and built-in HEALTHCHECK
