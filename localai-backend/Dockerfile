@@ -125,10 +125,28 @@ RUN set -eux; \
     readlink /backend/venv/bin/python3 | grep -qx '../../python/bin/python3'; \
     rm -rf /tmp/patch_backend.py /tmp/relocate_venv.py /backend/__pycache__ /root/.cache
 
+# Slim the runtime payload. Every removal below was verified on a Tesla V100 with a
+# real MinerU2.5-Pro parse through LocalAI (see docs: `scripts/e2e_mineru_test.py`).
+#   * /lib duplicates the CUDA runtime that the venv already provides via nvidia-* wheels
+#     (2.2 GB unpacked / ~1.5 GB compressed). Verified: inference works without it.
+#   * flashinfer_cubin ships precompiled kernels for sm_75+; vLLM on V100 (sm_70)
+#     uses the Triton path instead (~1.1 GB compressed).
+#   * Headers, CMake files, static archives and bytecode are build-time only.
+# Deliberately KEPT (removing them breaks `import torch` with a missing .so):
+#   cusparselt, nccl, nvshmem, cudnn, cublas, cusparse, cusolver, cufft, nvrtc, ...
+RUN set -eux; \
+    rm -rf /backend/lib; \
+    SP=/backend/venv/lib/python3.10/site-packages; \
+    rm -rf "$SP/flashinfer_cubin"; \
+    rm -rf "$SP/torch/include" "$SP/torch/share/cmake"; \
+    find "$SP/torch/lib" -maxdepth 1 -type f -name '*.a' -delete; \
+    find /backend/venv -type d -name '__pycache__' -prune -exec rm -rf {} +; \
+    find /backend/venv -type f -name '*.pyc' -delete; \
+    /backend/venv/bin/python -c 'import torch, vllm; print("post-slim import OK:", torch.__version__, vllm.__version__)'
+
 # Two layers (runtime + venv) so GHCR can push/pull them in parallel
 FROM scratch AS cu129
 COPY --from=cu129-builder /backend/python /python
-COPY --from=cu129-builder /backend/lib /lib
 COPY --from=cu129-builder /backend/common /common
 COPY --from=cu129-builder /backend/venv /venv
 COPY --from=cu129-builder /backend/backend.py /backend/backend_pb2.py /backend/backend_pb2_grpc.py /backend/backend.proto /backend/mineru_logits_processor.py /backend/run.sh /backend/Makefile /backend/install.sh /backend/package.sh /backend/README.md /

@@ -74,6 +74,10 @@ def test_repo_hygiene_dockerfiles_workflows_and_shell_scripts():
     assert "2.10.0+cu129" in backend_df
     assert "0.19.1" in backend_df
     assert '"sm_70"' in backend_df
+    # Slimming: duplicate CUDA runtime bundle and sm_75+ cubins are dropped
+    assert "rm -rf /backend/lib" in backend_df
+    assert "flashinfer_cubin" in backend_df
+    assert "post-slim import OK" in backend_df
     assert not (REPO_ROOT / "localai-backend" / "metadata.json").exists()
 
     # App Dockerfile must run non-root with tini -g and built-in HEALTHCHECK
