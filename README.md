@@ -137,6 +137,26 @@ CUDA graph 在 V100 上确实被完整捕获（日志可见 `Capturing CUDA grap
 发起 N 次 kernel launch**。现在先收集 `(row, col)` 再一次性 `index_fill_`，整个 batch 只发一次 GPU 操作。
 状态维护本来就是增量的（只处理 `processed_len` 之后的新 token），不是 O(n²)。
 
+### KV cache / GPU 显存：并发上来后**依然不需要加大**
+
+有人会猜“并发变多要更多 KV”。实测（8 并发、16 并发，内容各不相同的请求）：
+
+| `gpu_memory_utilization` | KV cache | 16 并发总耗时（热） |
+| :--- | ---: | ---: |
+| 0.22 | 381,024 tokens | 0.57 s |
+| 0.40 | 880,128 tokens | 0.58 s |
+
+16 个请求每页约 2–4k token，合计 30–60k，**离 381k 有 6–12 倍余量**，所以加大显存只是白占。
+默认取 **0.30**（给超大扫描件留一点余量，同时不挤占其它模型）。
+
+### 预处理/批处理旋钮扫描：无明显收益
+
+- `max_num_batched_tokens: 8192`（默认 2048）→ A4 页面热态 6.1/7.8 s vs 基线 7.6/5.6 s，**噪声内，已回退**（vLLM 本来就有 chunked prefill）。
+- `mm_tensor_ipc: torch_shm`、`enable_prefix_caching: false` 两项尚未在生产并发下复测，暂不改默认。
+
+> 注意：服务端按 **文件内容 sha256** 做解析缓存。做并发压测时必须让每个请求内容不同，
+> 否则测出来的是缓存命中率（我踩过这个坑：同一张图 8 并发测出 0.6 s，实际是 1 次解析）。
+
 ### 真正的瓶颈：API 的 job 并发（不是 GPU，也不是 GPU 数量）
 
 实测发现，MinerU 的 parse server 默认 `--concurrency 1`，**一次只处理一个 job**，
