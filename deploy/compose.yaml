@@ -15,7 +15,9 @@
 
 services:
   mineru:
-    image: ${MINERU_IMAGE-ghcr.io/xyonium/mineru-app:latest}
+    # Pull through the internal registry cache (jcr mirrors ghcr 1:1 and keeps the
+    # image warm on the LAN). Override MINERU_IMAGE to pin a digest for rollbacks.
+    image: ${MINERU_IMAGE-jcr.savorcare.com/ghcr/xyonium/mineru-app:latest}
     restart: unless-stopped
     stop_grace_period: 120s
     security_opt:

@@ -27,15 +27,22 @@ def test_localai_yaml_manifests_valid():
 
 def test_arcane_gitops_bundle_and_security_hygiene():
     compose_raw = (REPO_ROOT / "deploy" / "compose.yaml").read_text(encoding="utf-8")
-    # Never hardcode private third-party hostnames in tracked compose defaults
+    # Public/third-party hostnames stay out of tracked compose defaults; the only
+    # intentional site-specific default is the LAN address of this deployment's own
+    # LocalAI instance (MINERU_MODEL_VLM_SERVER_URL), which must not go out via Traefik.
     assert "localai.savorcare.com" not in compose_raw
+    for line in compose_raw.splitlines():
+        if "savorcare.com" in line and line.lstrip().startswith(("LOCALAI_URL", "MINERU_IMAGE")):
+            raise AssertionError(f"unexpected hostname default: {line.strip()}")
     # Use `${VAR-default}` (without colon) so explicit empty overrides work
     assert ":-" not in compose_raw
 
     compose = yaml.safe_load(compose_raw)
     svc = compose["services"]["mineru"]
     assert "container_name" not in svc
-    assert "ghcr.io/xyonium/mineru-app" in svc["image"]
+    # Images are pulled through the internal registry cache by default
+    assert "jcr.savorcare.com/ghcr/xyonium/mineru-app" in svc["image"]
+    assert "MINERU_IMAGE" in svc["image"]
     assert svc["environment"]["LOCALAI_URL"] == "${LOCALAI_URL-}"
     assert svc["environment"]["LOCALAI_VLM_BACKEND"] == "${LOCALAI_VLM_BACKEND-vllm-mineru}"
     assert svc["environment"]["VLM_MODEL_SYNC_ENGINE"] == "${VLM_MODEL_SYNC_ENGINE-}"
@@ -106,3 +113,11 @@ def test_traefik_file_provider_config():
     assert "certResolver" not in routers["mineru"]["tls"]
     assert services["mineru-api"]["loadBalancer"]["servers"][0]["url"] == "http://192.168.254.70:8800"
     assert services["mineru-webui"]["loadBalancer"]["servers"][0]["url"] == "http://192.168.254.70:7860"
+
+
+def test_traefik_readme_documents_both_providers():
+    text = (REPO_ROOT / "deploy" / "traefik" / "README.md").read_text(encoding="utf-8")
+    assert "file provider" in text
+    assert "Docker provider" in text or "container labels" in text
+    assert "certresolver" in text.lower() or "certResolver" in text
+    assert not (REPO_ROOT / "deploy" / "traefik" / "mineru-docker-labels.yml.txt").exists()
