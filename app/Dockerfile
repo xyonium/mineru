@@ -59,6 +59,9 @@ ENV PYTHONUNBUFFERED=1 \
     LOCALAI_VLM_ENFORCE_EAGER=true \
     LOCALAI_VLM_USE_LOCAL_FILES=false \
     LOCALAI_SYNC_WAIT=false \
+    # Warm the VLM path once at startup so the first real upload is not the one paying
+    # LocalAI's ~35 s vLLM engine load. Set MINERU_WARMUP=false to skip.
+    MINERU_WARMUP=true \
     LOCALAI_SYNC_TIMEOUT=900 \
     LOCALAI_SYNC_REQUIRED=true \
     LOCALAI_FORCE_REIMPORT=false \
@@ -80,7 +83,7 @@ ENV PYTHONUNBUFFERED=1 \
     VLM_MODEL_SYNC_TIMEOUT=60
 
 WORKDIR /app
-COPY --chown=mineru:mineru --chmod=755 bootstrap.py entrypoint.sh healthcheck.sh /app/
+COPY --chown=mineru:mineru --chmod=755 bootstrap.py entrypoint.sh healthcheck.sh warmup.py /app/
 
 USER mineru
 EXPOSE 8000 7860

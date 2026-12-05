@@ -472,3 +472,15 @@ def test_sanitize_empty_mineru_env_strips_only_empty_mineru_vars(monkeypatch):
     assert bootstrap.os.environ["OTHER_EMPTY_VAR"] == ""
 
 
+def test_warmup_module_is_wired_into_the_image():
+    entry = (REPO_ROOT / "app" / "entrypoint.sh").read_text(encoding="utf-8")
+    dockerfile = (REPO_ROOT / "app" / "Dockerfile").read_text(encoding="utf-8")
+    warmup = (REPO_ROOT / "app" / "warmup.py").read_text(encoding="utf-8")
+
+    # The warmup script must ship in the image and be started from the entrypoint.
+    assert "warmup.py" in dockerfile
+    assert "python3 /app/warmup.py" in entry
+    assert "MINERU_WARMUP" in entry
+    # It reuses the public V1 API instead of poking at internals.
+    assert "/v1/tasks" in warmup
+    assert "sha256sum" in warmup

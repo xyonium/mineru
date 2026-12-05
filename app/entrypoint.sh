@@ -46,7 +46,20 @@ fi
 
 case "$MODE" in
   api)
-    exec mineru-kit "${API_ARGS[@]}"
+    mineru-kit "${API_ARGS[@]}" &
+    API_PID=$!
+    trap 'kill -TERM "$API_PID" 2>/dev/null || true' TERM INT
+    for _ in $(seq 1 "$API_STARTUP_TIMEOUT"); do
+      if curl -sf --max-time 2 "http://${API_CONNECT_HOST}:${API_PORT}/v1/health" >/dev/null 2>&1; then
+        break
+      fi
+      kill -0 "$API_PID" 2>/dev/null || exit 1
+      sleep 1
+    done
+    if [ "${MINERU_WARMUP:-true}" != "false" ]; then
+      ( python3 /app/warmup.py ) &
+    fi
+    wait "$API_PID"
     ;;
 
   webui)
@@ -95,6 +108,12 @@ case "$MODE" in
     fi
 
     echo "[entrypoint] MinerU V1 API is ready; starting Gradio WebUI on ${WEBUI_HOST}:${WEBUI_PORT} ..."
+
+    # Warm the VLM path in the background: the first parse after a restart otherwise pays
+    # ~35 s while LocalAI loads the vLLM engine. Non-blocking and non-fatal.
+    if [ "${MINERU_WARMUP:-true}" != "false" ]; then
+      ( python3 /app/warmup.py ) &
+    fi
     # Note: mineru-kit webui automatically reads MINERU_API_KEY env var for Bearer auth
     mineru-kit webui \
       --server-name "$WEBUI_HOST" \
