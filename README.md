@@ -131,6 +131,12 @@ CUDA graph 在 V100 上确实被完整捕获（日志可见 `Capturing CUDA grap
 并发从 1 → 16，每文件耗时稳定在 ~940 ms，说明 vLLM 已经把这些请求合批，瓶颈是 V100 的算力而不是 KV 容量。
 **结论：`0.22` / `max_model_len: 8192` / `float16` 足够，抬高只浪费显存。**
 
+### 自定义 no-repeat n-gram 处理器已向量化
+
+`mineru_logits_processor.py` 原来对每个被禁 token 写一次 `logits[i][t] = -inf`，等于**每步解码每序列
+发起 N 次 kernel launch**。现在先收集 `(row, col)` 再一次性 `index_fill_`，整个 batch 只发一次 GPU 操作。
+状态维护本来就是增量的（只处理 `processed_len` 之后的新 token），不是 O(n²)。
+
 ### 真正的瓶颈：API 的 job 并发（不是 GPU，也不是 GPU 数量）
 
 实测发现，MinerU 的 parse server 默认 `--concurrency 1`，**一次只处理一个 job**，

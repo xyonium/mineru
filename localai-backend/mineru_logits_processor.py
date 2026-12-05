@@ -130,7 +130,16 @@ class MinerUNoRepeatNGramLogitsProcessor(LogitsProcessor):
                 self.req_info[a_index] = b_info
 
     def apply(self, logits: torch.Tensor) -> torch.Tensor:
+        """Mask banned continuations with a single scatter.
+
+        The previous version wrote one element per banned token, i.e. one kernel launch
+        per token per sequence per decode step. Building flat (row, col) indices and
+        scattering once keeps the whole batch at a single GPU op, which matters because
+        this runs on every decode step.
+        """
         vocab_size = logits.shape[-1]
+        rows: list[int] = []
+        cols: list[int] = []
         for index in range(len(logits)):
             state = self.req_info.get(index)
             if state is None or state.ngram_size <= 0:
@@ -138,7 +147,15 @@ class MinerUNoRepeatNGramLogitsProcessor(LogitsProcessor):
             state.sync_cache()
             for token in state.banned_tokens():
                 if 0 <= token < vocab_size:
-                    logits[index][token] = -float("inf")
+                    rows.append(index)
+                    cols.append(token)
+
+        if rows:
+            flat = logits.reshape(-1)
+            stride = flat.numel() // logits.shape[0]
+            flat_indices = [row * stride + col for row, col in zip(rows, cols)]
+            index = torch.tensor(flat_indices, dtype=torch.long, device=logits.device)
+            flat.index_fill_(0, index, -float("inf"))
         return logits
 
 

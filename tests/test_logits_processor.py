@@ -11,15 +11,31 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 
 
 class _FakeTensor:
+    """Tiny stand-in for a 2-D float tensor supporting the ops the processor uses."""
+
     def __init__(self, rows: list[list[float]]):
         self._rows = rows
         self.shape = (len(rows), len(rows[0]) if rows else 0)
+        self.device = "cpu"
 
     def __len__(self) -> int:
         return len(self._rows)
 
     def __getitem__(self, idx: int) -> list[float]:
         return self._rows[idx]
+
+    def numel(self) -> int:
+        return self.shape[0] * self.shape[1]
+
+    def reshape(self, *_shape: int) -> "_FakeTensor":
+        return self
+
+    def index_fill_(self, _dim: int, index, value: float) -> "_FakeTensor":
+        width = self.shape[1]
+        for flat in index:
+            row, col = divmod(int(flat), width)
+            self._rows[row][col] = value
+        return self
 
 
 class _MoveDirectionality(enum.Enum):
@@ -38,6 +54,8 @@ def _load_processor_module(monkeypatch):
     fake_torch = ModuleType("torch")
     fake_torch.Tensor = _FakeTensor
     fake_torch.device = str
+    fake_torch.long = "int64"
+    fake_torch.tensor = lambda values, **_kwargs: list(values)
 
     fake_vllm = ModuleType("vllm")
     fake_vllm_cfg = ModuleType("vllm.config")
