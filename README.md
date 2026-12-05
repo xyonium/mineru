@@ -137,6 +137,20 @@ CUDA graph 在 V100 上确实被完整捕获（日志可见 `Capturing CUDA grap
 发起 N 次 kernel launch**。现在先收集 `(row, col)` 再一次性 `index_fill_`，整个 batch 只发一次 GPU 操作。
 状态维护本来就是增量的（只处理 `processed_len` 之后的新 token），不是 O(n²)。
 
+### 纯文本 PDF 会自动跳过 OCR（无需配置）
+
+MinerU 的 OCR 模式是 `auto`：`force_ocr` 只在 Gradio WebUI 里是一个复选框（默认关闭），
+**V1 API 根本没有这个参数**，所以通过 API 调用的一律是自动判断——有文本层就走文本层，不跑 OCR。
+
+实测（同一页，《Scientific American》第 5 页）：
+
+| 输入 | 耗时 | 说明 |
+| :--- | ---: | :--- |
+| PDF 单页（有文本层） | 3.22 s | 自动跳过 OCR |
+| 同一页渲染成 200 dpi PNG（无文本层） | 4.87 s | 必须 OCR，+51% |
+
+所以这一项**没有可调开关，也基本没有额外收益**。
+
 ### 最大的隐藏瓶颈：ONNX 只用 4 个线程（GPU 基本闲着）
 
 剖析结果（真实页面、解析进行中采样）：
