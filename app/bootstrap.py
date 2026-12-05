@@ -387,11 +387,14 @@ def build_localai_model_config(vlm_manifest: dict[str, Any]) -> dict[str, Any]:
             "LOCALAI_ALLOW_UNPATCHED_VLLM=true to explicitly override."
         )
 
-    gpu_util = env_float("LOCALAI_VLM_GPU_MEMORY_UTILIZATION", 0.25)
-    max_model_len = env_int("LOCALAI_VLM_MAX_MODEL_LEN", 16384)
-    dtype = env_str("LOCALAI_VLM_DTYPE", "auto")
+    gpu_util = env_float("LOCALAI_VLM_GPU_MEMORY_UTILIZATION", 0.22)
+    max_model_len = env_int("LOCALAI_VLM_MAX_MODEL_LEN", 8192)
+    # float16 on purpose: Volta/sm_70 rejects bf16 at config time (vLLM raises below sm_80).
+    dtype = env_str("LOCALAI_VLM_DTYPE", "float16")
     ngram_size = env_int("LOCALAI_VLM_NO_REPEAT_NGRAM_SIZE", 100)
-    enforce_eager = env_bool("LOCALAI_VLM_ENFORCE_EAGER", False)
+    # CUDA graphs do work on V100 but measured no gain for this workload and cost
+    # ~100 s of extra startup, so eager is the default (override per deployment).
+    enforce_eager = env_bool("LOCALAI_VLM_ENFORCE_EAGER", True)
     use_local_files = env_bool("LOCALAI_VLM_USE_LOCAL_FILES", False)
 
     options = ["skip_special_tokens:false"]

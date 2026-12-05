@@ -60,11 +60,16 @@ services:
       LOCALAI_VLM_BACKEND: "${LOCALAI_VLM_BACKEND-vllm-mineru}"
       LOCALAI_VLM_BACKEND_URI: "${LOCALAI_VLM_BACKEND_URI-oci://ghcr.io/xyonium/mineru-localai-backend:cuda12}"
       LOCALAI_ALLOW_UNPATCHED_VLLM: "${LOCALAI_ALLOW_UNPATCHED_VLLM-false}"
-      LOCALAI_VLM_GPU_MEMORY_UTILIZATION: "${LOCALAI_VLM_GPU_MEMORY_UTILIZATION-0.25}"
-      LOCALAI_VLM_MAX_MODEL_LEN: "${LOCALAI_VLM_MAX_MODEL_LEN-16384}"
-      LOCALAI_VLM_DTYPE: "${LOCALAI_VLM_DTYPE-auto}"
+      # Tuned on 3x Tesla V100 (sm_70) — see README "V100 调优结论":
+      #   0.22 is enough (raising to 0.35 changed nothing: pipeline is compute-bound),
+      #   8192 is plenty (KV cache is never the bottleneck), float16 is mandatory on
+      #   Volta (bf16 is rejected below sm_80), and CUDA graphs buy nothing here but
+      #   add ~100 s of startup, so eager stays on.
+      LOCALAI_VLM_GPU_MEMORY_UTILIZATION: "${LOCALAI_VLM_GPU_MEMORY_UTILIZATION-0.22}"
+      LOCALAI_VLM_MAX_MODEL_LEN: "${LOCALAI_VLM_MAX_MODEL_LEN-8192}"
+      LOCALAI_VLM_DTYPE: "${LOCALAI_VLM_DTYPE-float16}"
       LOCALAI_VLM_NO_REPEAT_NGRAM_SIZE: "${LOCALAI_VLM_NO_REPEAT_NGRAM_SIZE-100}"
-      LOCALAI_VLM_ENFORCE_EAGER: "${LOCALAI_VLM_ENFORCE_EAGER-false}"
+      LOCALAI_VLM_ENFORCE_EAGER: "${LOCALAI_VLM_ENFORCE_EAGER-true}"
       # Set true if LocalAI's /models dir already contains <model_name> (skips HF re-download)
       LOCALAI_VLM_USE_LOCAL_FILES: "${LOCALAI_VLM_USE_LOCAL_FILES-false}"
       # false = wait for backend install, then queue model download in background so container boots fast

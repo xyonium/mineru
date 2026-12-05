@@ -38,10 +38,10 @@ parameters:
 
 # MinerU2.5-Pro is only 1.2B (~2.4GB FP16). Cap VRAM fraction so it plays well with
 # LocalAI's watchdog / memory reclaimer alongside other models.
-gpu_memory_utilization: 0.25
-max_model_len: 16384
-dtype: auto
-enforce_eager: false
+gpu_memory_utilization: 0.22
+max_model_len: 8192
+dtype: float16
+enforce_eager: true
 trust_remote_code: false
 
 template:

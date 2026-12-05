@@ -95,6 +95,48 @@ curl -X POST https://localai.example.com/models/import \
   --data-binary @localai/mineru2.5-pro-vllm.yaml
 ```
 
+### V100 调优结论（实测，2026-12）
+
+硬件：3× Tesla V100-SXM3-32GB（sm_70），驱动 575。
+
+**版本天花板：vLLM 0.19.1 是最后一个自带 sm_70 内核的版本。**
+从 v0.20.0 起，官方 wheel 的 `torch_cuda_arch_list` 变成 `7.5 8.0 8.6 8.9 9.0 10.0 11.0 12.0`，
+sm_70 SASS 消失且**没有可 JIT 的 PTX**（唯一的 `+PTX` 是 12.0），跑到 V100 上就是
+`CUDA error: no kernel image is available for execution on the device`。同理 torch 从 2.11 起
+cu128/cu129 通道也砍掉了 Volta，只有 **cu126** 还带 sm_70（2.14 是最后一个发 cu126 的版本）。
+
+所以「升级到最新」在 V100 上的实际含义是**自己用 CUDA ≤12.6 源码编译**，而不是换 pin。
+
+**CUDA graph 能开，但没收益**（实测，4 文件/8 文件/16 文件三种并发）：
+
+| 配置 | 启动耗时 | 16 文件总耗时 | 每文件 |
+| :--- | ---: | ---: | ---: |
+| `enforce_eager: true` | 35 s | 15.34 s | ~940 ms |
+| `enforce_eager: false`（graph capture 35+19 张，torch.compile 13.5 s） | 140 s | 15.22 s | ~940 ms |
+
+CUDA graph 在 V100 上确实被完整捕获（日志可见 `Capturing CUDA graphs (decode, FULL) 19/19`），
+但对「单图/短输出/高并发」这类 MinerU 负载**吞吐无差别**，只多花 100 秒启动。故保持 eager。
+
+**attention backend**：vLLM 在 sm_70 上只会从 `['TRITON_ATTN', 'FLEX_ATTENTION']` 里选，
+默认 `TRITON_ATTN`（FlashAttention / FlashInfer 都要求 sm_80+；社区也报告 FlexAttention 在 V100 上明显更慢）。
+实测把 `VLLM_ATTENTION_BACKEND` 设成 FLEX 也不被采纳，默认即可。
+
+**显存/长度参数扫描**（8 与 16 文件并发）：
+
+| gpu_memory_utilization | KV cache | 16 文件总耗时 |
+| :--- | ---: | ---: |
+| 0.22 | 379,824 tokens | 15.34 s |
+| 0.35 | 741,488 tokens | 15.22 s |
+
+并发从 1 → 16，每文件耗时稳定在 ~940 ms，说明 vLLM 已经把这些请求合批，瓶颈是 V100 的算力而不是 KV 容量。
+**结论：`0.22` / `max_model_len: 8192` / `float16` 足够，抬高只浪费显存。**
+
+复现测速：
+
+```bash
+python3 scripts/bench_mineru.py --files 16 --repeat 2
+```
+
 ### 解析档位（tier）：`standard` 是默认上限，`advanced` 需显式开启
 
 MinerU 4.x 的档位不是"买更多模型"，而是同一套模型的不同 effort：
