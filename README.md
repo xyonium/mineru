@@ -131,6 +131,20 @@ CUDA graph 在 V100 上确实被完整捕获（日志可见 `Capturing CUDA grap
 并发从 1 → 16，每文件耗时稳定在 ~940 ms，说明 vLLM 已经把这些请求合批，瓶颈是 V100 的算力而不是 KV 容量。
 **结论：`0.22` / `max_model_len: 8192` / `float16` 足够，抬高只浪费显存。**
 
+### 首请求预热（已内置）
+
+MinerU 容器启动后会在后台跑一次极小的真实解析（`app/warmup.py` → `POST /v1/tasks` + PUT + 轮询），
+把 LocalAI 的 vLLM 引擎加载（~35 s）提前吃掉，因此**用户上传的第一个文件也是热的**：
+
+```text
+[warmup] warming VLM path with one tiny parse (tier=standard) ...
+[warmup] warmup finished in 39.1s - the engine is resident, first real parse is warm
+第一次真实解析: 1.73 s   （此前是 34.9 s）
+```
+
+细节：不阻塞启动（API/WebUI 先对外服务）、失败不影响启动（只记一条日志）、
+`MINERU_WARMUP=false` 可关闭、`MINERU_WARMUP_TIER` 可指定预热档位（默认 `standard`）。
+
 复现测速：
 
 ```bash
