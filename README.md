@@ -137,6 +137,34 @@ CUDA graph 在 V100 上确实被完整捕获（日志可见 `Capturing CUDA grap
 发起 N 次 kernel launch**。现在先收集 `(row, col)` 再一次性 `index_fill_`，整个 batch 只发一次 GPU 操作。
 状态维护本来就是增量的（只处理 `processed_len` 之后的新 token），不是 O(n²)。
 
+### 最大的隐藏瓶颈：ONNX 只用 4 个线程（GPU 基本闲着）
+
+剖析结果（真实页面、解析进行中采样）：
+
+```text
+nvidia-smi utilization.gpu：min 0% / median 0% / max 6%     ← GPU 几乎空闲
+docker stats mineru：       ~400% CPU（≈4 核）               ← CPU 才是瓶颈
+MinerU 默认：MINERU_INTRA_OP_NUM_THREADS=4, MINERU_INTER_OP_NUM_THREADS=1
+```
+
+也就是说 VLM 只是偶尔被调用，**版面/OCR 这些 ONNX 小模型在 CPU 上跑，而且只开了 4 个线程**（28 核机器上浪费了 24 核）。
+
+扫描（模式：intra/inter 线程数；负载：4 份或 8 份文档各 8 页并发）：
+
+| intra / inter | 4 份并发（32 页） | 8 份并发（64 页） |
+| :--- | ---: | ---: |
+| **4 / 1（MinerU 默认）** | 64 s | **116 s** |
+| 8 / 2 | — | — |
+| 16 / 4 | 45 s | 85 s |
+| **24 / 4** | — | **79 s** ← 最快 |
+| 28 / 4 | — | 90 s |
+| 28 / 8 | — | 84 s |
+
+单份文档同样受益：8 页从 19.4 s → 14.4 s（intra=24）。
+
+**默认已改为 `intra=16 / inter=4`**（保守，16 核机器也不会过载）；本机 28 核可以把
+`MINERU_INTRA_OP_NUM_THREADS=24` 写到 Arcane 环境变量里，64 页还能再快 7%。
+
 ### 真实文档调优结论（98 页杂志，29 MB）
 
 用 `~/ZiniGo/.../Scientific American Chinese Edition` 的真实杂志（98 页）跑出来的数字：

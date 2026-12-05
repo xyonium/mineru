@@ -42,6 +42,10 @@ services:
       # Parse-server job parallelism. Default 1 serialises uploads (8 files: 8.4 s);
       # 8 makes them run side by side (8 files: 0.5 s) on the same single V100.
       MINERU_CONCURRENCY: "${MINERU_CONCURRENCY-8}"
+      # ONNX CPU threads (MinerU default 4/1 leaves cores idle). 24/4 was fastest on
+      # this 28-core host; lower it on smaller machines.
+      MINERU_INTRA_OP_NUM_THREADS: "${MINERU_INTRA_OP_NUM_THREADS-16}"
+      MINERU_INTER_OP_NUM_THREADS: "${MINERU_INTER_OP_NUM_THREADS-4}"
       MINERU_API_KEY: "${MINERU_API_KEY-}"
       MINERU_API_URL: "${MINERU_API_URL-}"
       MINERU_API_STARTUP_TIMEOUT: "${MINERU_API_STARTUP_TIMEOUT-90}"

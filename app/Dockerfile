@@ -34,6 +34,11 @@ ENV PYTHONUNBUFFERED=1 \
     MINERU_MODE=all \
     MINERU_TIER=standard \
     MINERU_CONCURRENCY=8 \
+    # ONNX Runtime threads for the CPU-side layout/OCR models. MinerU defaults to
+    # 4 intra / 1 inter, which leaves most cores idle: measured on 28 cores,
+    # 64 pages went from 116 s to 79 s. Lower these on small machines.
+    MINERU_INTRA_OP_NUM_THREADS=16 \
+    MINERU_INTER_OP_NUM_THREADS=4 \
     MINERU_API_HOST=0.0.0.0 \
     MINERU_API_PORT=8000 \
     MINERU_API_STARTUP_TIMEOUT=90 \
