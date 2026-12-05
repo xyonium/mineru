@@ -120,7 +120,9 @@ def main() -> int:
     port = os.environ.get("MINERU_API_PORT", "8000")
     base = os.environ.get("MINERU_WARMUP_API_URL", f"http://{host}:{port}")
     api_key = os.environ.get("MINERU_API_KEY", "")
-    tier = os.environ.get("MINERU_TIER", "standard")
+    # Warm the tier that ordinary requests use (Open WebUI sends `standard`), not
+    # necessarily the deployment ceiling reported by MINERU_TIER.
+    tier = os.environ.get("MINERU_WARMUP_TIER", "standard")
 
     if not api_key:
         log("skipped: MINERU_API_KEY is not set, cannot call the V1 API")
