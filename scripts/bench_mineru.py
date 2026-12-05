@@ -97,6 +97,8 @@ def run_once(seq: int, files: int) -> float:
     for _ in range(2400):
         _, payload = call("GET", f"/v1/tasks/{task_id}")
         if payload.get("status") in ("completed", "failed", "cancelled"):
+            if payload.get("status") != "completed":
+                print("  request failed:", json.dumps(payload)[:200])
             break
         time.sleep(0.25)
     wall = time.time() - start
