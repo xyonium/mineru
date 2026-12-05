@@ -131,6 +131,27 @@ CUDA graph 在 V100 上确实被完整捕获（日志可见 `Capturing CUDA grap
 并发从 1 → 16，每文件耗时稳定在 ~940 ms，说明 vLLM 已经把这些请求合批，瓶颈是 V100 的算力而不是 KV 容量。
 **结论：`0.22` / `max_model_len: 8192` / `float16` 足够，抬高只浪费显存。**
 
+### 真正的瓶颈：API 的 job 并发（不是 GPU，也不是 GPU 数量）
+
+实测发现，MinerU 的 parse server 默认 `--concurrency 1`，**一次只处理一个 job**，
+所以多个用户同时上传时是排队的——GPU 在请求间隙基本闲着。
+
+单张 V100、同样的 8 个上传：
+
+| API `--concurrency` | 8 个并发上传总耗时 | 吞吐 |
+| :--- | ---: | ---: |
+| 1（默认） | 8.42 s | 0.95 files/s |
+| **8（现在默认）** | **0.51 s** | **15.0 files/s** |
+| 16 | 0.59 s（16 个文件 27 files/s） | 更高 |
+
+单个文件延迟不受影响（0.21 s，与并发无关）。
+
+另外验证过 **多卡并不能替代它**：把 `data_parallel_size` 设为 2（两个 vLLM 引擎分别跑在
+GPU0/GPU1）在 concurrency=8 下得到 15.02 files/s，与单卡 15.65 files/s 持平——单张 V100
+在这类小图上已经吃满，**提升来自并发调度，不是加卡**。所以默认保持单卡、不开 DP。
+
+可调：`MINERU_CONCURRENCY`（默认 8）。
+
 ### 首请求预热（已内置）
 
 MinerU 容器启动后会在后台跑一次极小的真实解析（`app/warmup.py` → `POST /v1/tasks` + PUT + 轮询），

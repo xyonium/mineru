@@ -39,6 +39,9 @@ services:
       # webui: Gradio WebUI only (set MINERU_API_URL to external mineru-api)
       MINERU_MODE: "${MINERU_MODE-all}"
       MINERU_TIER: "${MINERU_TIER-standard}"
+      # Parse-server job parallelism. Default 1 serialises uploads (8 files: 8.4 s);
+      # 8 makes them run side by side (8 files: 0.5 s) on the same single V100.
+      MINERU_CONCURRENCY: "${MINERU_CONCURRENCY-8}"
       MINERU_API_KEY: "${MINERU_API_KEY-}"
       MINERU_API_URL: "${MINERU_API_URL-}"
       MINERU_API_STARTUP_TIMEOUT: "${MINERU_API_STARTUP_TIMEOUT-90}"

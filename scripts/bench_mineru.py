@@ -32,6 +32,8 @@ def api_key() -> str:
 
 
 KEY = api_key()
+# Unique per process so server-side content-addressed caching cannot short-circuit a run.
+SALT = int(time.time() * 1000) % 100000
 
 
 def call(method, path, body=None, raw=None, content_type="application/json"):
@@ -70,7 +72,7 @@ def make_png(seed: int) -> bytes:
 
 
 def run_once(seq: int, files: int) -> float:
-    blobs = [make_png(seq * 100 + i) for i in range(files)]
+    blobs = [make_png((SALT + seq * 100 + i) % 100000) for i in range(files)]
     entries = [
         {"file_name": f"bench-{seq}-{i}.png", "bytes": len(b), "sha256sum": hashlib.sha256(b).hexdigest()}
         for i, b in enumerate(blobs)
@@ -103,11 +105,59 @@ def run_once(seq: int, files: int) -> float:
     return wall
 
 
+def run_parallel(seq: int, jobs: int) -> float:
+    """Submit `jobs` single-file jobs concurrently - this mirrors real usage (one upload
+    per request) and is what exercises the API's --concurrency setting."""
+    import concurrent.futures as cf
+
+    blobs = [make_png((SALT + seq * 1000 + i) % 100000) for i in range(jobs)]
+    started = time.time()
+
+    def submit(idx: int) -> float:
+        blob = blobs[idx]
+        entry = {"file_name": f"par-{seq}-{idx}.png", "bytes": len(blob), "sha256sum": hashlib.sha256(blob).hexdigest()}
+        t0 = time.time()
+        status, task = call("POST", "/v1/tasks", {"tier": "standard", "files": [entry]})
+        if status != 202:
+            return 0.0
+        for item in task["files"]:
+            if "upload" in item:
+                req = urllib.request.Request(
+                    item["upload"]["url"], data=blob, method="PUT",
+                    headers={"Authorization": f"Bearer {KEY}", "Content-Type": "application/octet-stream"},
+                )
+                urllib.request.urlopen(req, timeout=120).read()
+        deadline = time.time() + 600
+        while time.time() < deadline:
+            _, payload = call("GET", f"/v1/tasks/{task['task_id']}")
+            if payload.get("status") in ("completed", "failed", "cancelled"):
+                return time.time() - t0
+            time.sleep(0.2)
+        return 0.0
+
+    with cf.ThreadPoolExecutor(jobs) as pool:
+        each = list(pool.map(submit, range(jobs)))
+    wall = time.time() - started
+    ok = [d for d in each if d]
+    print(f"  jobs={jobs} ok={len(ok)} wall={wall:.2f}s per_job_mean={sum(ok)/len(ok) if ok else 0:.2f}s")
+    return wall
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--files", type=int, default=4)
     ap.add_argument("--repeat", type=int, default=2)
+    ap.add_argument("--jobs", type=int, default=0, help="instead of one N-file job, submit N concurrent 1-file jobs")
     args = ap.parse_args()
+    if args.jobs:
+        walls = []
+        for seq in range(args.repeat):
+            print(f"parallel run {seq + 1}/{args.repeat}, concurrent jobs={args.jobs}")
+            walls.append(run_parallel(seq, args.jobs))
+        ok = [w for w in walls if w]
+        if ok:
+            print(f"SUMMARY concurrent_jobs={args.jobs} runs={len(ok)} mean_wall={sum(ok)/len(ok):.2f}s best={min(ok):.2f}s throughput={args.jobs/(sum(ok)/len(ok)):.2f} files/s")
+        return 0
     walls = []
     for seq in range(args.repeat):
         print(f"run {seq + 1}/{args.repeat}, files={args.files}")
