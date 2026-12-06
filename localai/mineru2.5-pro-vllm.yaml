@@ -59,4 +59,3 @@ engine_args:
 options:
   - "skip_special_tokens:false"
   - "no_repeat_ngram_size:100"
-  - "strip_enrichment_wrappers:true"
