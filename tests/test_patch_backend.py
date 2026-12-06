@@ -342,7 +342,7 @@ def _load_delim_helpers(patched_text: str) -> dict:
     """Extract the delimiter helpers from a patched backend.py and exec them."""
     import re as _re
 
-    start = patched_text.find("_DELIM_PROMPT_RE = re.compile")
+    start = patched_text.find("_DELIM_TRAILING_SPECIALS = (")
     assert start != -1, "delimiter helper block missing"
     end = patched_text.find("class BackendServicer", start)
     assert end != -1
@@ -364,26 +364,26 @@ def test_delimiter_patch_strips_only_recognition_wrappers(tmp_path):
 
     ns = _load_delim_helpers(patched)
     strip = ns["_strip_outer_latex_wrappers"]
-    probe = ns["_DELIM_PROMPT_RE"]
+    mode_for = ns["_delim_mode_for"]
 
     # Model-added outer wrappers are removed exactly once.
-    assert strip(r"\[\mathbf{A}\]") == r"\mathbf{A}"
-    assert strip("\\[\n\\operatorname{Attention}(Q,K,V) \\tag{1}\n\\]") == (
+    assert strip(r"\[\mathbf{A}\]", "formula") == r"\mathbf{A}"
+    assert strip("\\[\n\\operatorname{Attention}(Q,K,V) \\tag{1}\n\\]", "formula") == (
         "\\operatorname{Attention}(Q,K,V) \\tag{1}"
     )
-    assert strip("```python\nimport os\n```") == "import os"
+    assert strip("```python\nimport os\n```", "code") == "import os"
+    # A trailing special token must not defeat the match.
+    assert strip(r"\[E=mc^2\]<|im_end|>", "formula") == "E=mc^2"
 
     # Bare LaTeX, empty replies, and multi-formula replies are left untouched.
-    assert strip(r"x^2 + y^2") == r"x^2 + y^2"
-    assert strip("") == ""
+    assert strip(r"x^2 + y^2", "formula") == r"x^2 + y^2"
+    assert strip("", "formula") == ""
     multi = r"\[a\] and \[b\]"
-    assert strip(multi) == multi
-
-    # Only recognition prompts are normalised; layout/text/table detection keep raw output.
-    for hit in (r"<formula>", "user:<image><code>", "\nFormula Recognition:"):
-        assert probe.search(hit), hit
-    for miss in ("\nLayout Detection:", "\nText Recognition:", "\nTable Recognition:"):
-        assert not probe.search(miss), miss
+    assert strip(multi, "formula") == multi
+    # Mode dispatch: a formula request must not strip a code fence and vice versa.
+    assert strip("```py\nx = 1\n```", "formula") == "```py\nx = 1\n```"
+    assert strip(r"\[a=b\]", "code") == r"\[a=b\]"
+    assert strip("anything", "") == "anything"
 
     # Idempotent: a second run must not duplicate the patch.
     patcher.patch_backend_dir(tmp_path)

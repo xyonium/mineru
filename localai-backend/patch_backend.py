@@ -63,6 +63,18 @@ LOAD_MODEL_SNIPPET = """        # [vllm-mineru patch] Opt-in MinerU sampling & l
                     message=f"[vllm-mineru] no_repeat_ngram_size must be >= 0, got {_parsed_ngram}",
                 )
             self.default_no_repeat_ngram_size = _parsed_ngram
+        self.default_strip_enrichment_wrappers = False
+        if "strip_enrichment_wrappers" in _mineru_opts:
+            _raw_strip = str(_mineru_opts["strip_enrichment_wrappers"]).strip().lower()
+            if _raw_strip in ("true", "1", "yes", "on"):
+                self.default_strip_enrichment_wrappers = True
+            elif _raw_strip in ("false", "0", "no", "off"):
+                self.default_strip_enrichment_wrappers = False
+            else:
+                return backend_pb2.Result(
+                    success=False,
+                    message=f"[vllm-mineru] invalid boolean for strip_enrichment_wrappers: {_mineru_opts['strip_enrichment_wrappers']!r}",
+                )
         if self.default_no_repeat_ngram_size > 0:
             if not hasattr(engine_args, "logits_processors"):
                 return backend_pb2.Result(
@@ -129,51 +141,100 @@ export PYTHONPATH="${_mineru_abs_backend_dir}${PYTHONPATH:+:${PYTHONPATH}}"
 DELIM_MARKER = "# [vllm-mineru patch:delim]"
 
 DELIM_HELPER_ANCHOR = "class BackendServicer(backend_pb2_grpc.BackendServicer):"
-DELIM_HELPER_SNIPPET = r'''# [vllm-mineru patch:delim] Strip the model's own outer LaTeX/code wrappers.
+DELIM_HELPER_SNIPPET = r'''# [vllm-mineru patch:delim] Normalise the model's own outer LaTeX/code wrappers.
 #
-# MinerU2.5-Pro emits formulas as `\\[ ... \\]`. Consumers add their own delimiters:
-#   - MinerU/docvortex `_render_equation` -> `$$\n<content>\n$$`
-#   - docling markdown serializer        -> `$$<FormulaItem.text>$$`
-# so the model's wrapper ends up nested (`$$\n\\[...\\]\n$$`), which breaks
-# Markdown/MathML export (KaTeX/latex2mathml render a literal `\\[`).
+# MinerU2.5-Pro wraps formulas in `\[ ... \]`. Every consumer then adds its own
+# delimiters on top of that content:
+#   - MinerU/docvortex `_render_equation` -> "$$\n{content}\n$$"
+#   - docling markdown serializer        -> "$${FormulaItem.text}$$"
+# so the model wrapper ends up nested, breaking Markdown/MathML export
+# (KaTeX and latex2mathml render a literal backslash-bracket).
 #
-# Only *recognition* replies are normalised: the prompt must carry docling's
-# `<formula>`/`<code>` enrichment tokens or MinerU's "\nFormula Recognition:".
-# Layout detection (which legitimately returns box tokens) and plain text
-# recognition are left untouched.
-_DELIM_PROMPT_RE = re.compile(r"<(?:formula|code)>|Formula Recognition:")
+# Enabled per model via the `strip_enrichment_wrappers:true` option. Only
+# recognition requests are touched: the last user message must be exactly
+# docling's `<formula>`/`<code>` enrichment token or MinerU's
+# "\nFormula Recognition:" prompt. Layout detection, text recognition and
+# table recognition keep their raw output.
+_DELIM_TRAILING_SPECIALS = ("<|im_end|>", "<|endoftext|>", "<|end_of_text|>", "</doctag>")
 _FORMULA_WRAP_RE = re.compile(r"^\s*\\\[(.*)\\\]\s*$", re.S)
-_CODE_FENCE_RE = re.compile(r"^\s*```[A-Za-z0-9_+.-]*\s*\n(.*?)\n?```\s*$", re.S)
+_CODE_FENCE_RE = re.compile(
+    r"^\s*```[A-Za-z0-9_+#.-]*[ \t]*\r?\n(?P<body>.*?)(?:\r?\n)?```\s*$", re.S
+)
 
 
-def _strip_outer_latex_wrappers(text):
-    """Drop one layer of model-added outer wrappers, if present."""
-    if not text:
+def _last_user_text(request):
+    """Best-effort extraction of the trailing user message text."""
+    try:
+        messages = list(request.Messages)
+    except Exception:
+        return request.Prompt or ""
+    for message in reversed(messages):
+        try:
+            if (message.Role or "").lower() != "user":
+                continue
+            parts = [part.Text for part in message.Content if getattr(part, "Text", "")]
+        except Exception:
+            continue
+        if parts:
+            return "".join(parts).strip()
+    return (request.Prompt or "").strip()
+
+
+def _delim_mode_for(request):
+    """Return 'formula', 'code', or '' for the request's recognition target."""
+    text = _last_user_text(request)
+    if text == "<formula>":
+        return "formula"
+    if text == "<code>":
+        return "code"
+    if text == "\nFormula Recognition:":
+        return "formula"
+    return ""
+
+
+def _strip_outer_latex_wrappers(text, mode):
+    """Drop exactly one layer of model-added wrapper, per recognition mode."""
+    if not text or mode not in ("formula", "code"):
         return text
     stripped = text.strip()
-    match = _FORMULA_WRAP_RE.fullmatch(stripped)
-    if match:
+    for special in _DELIM_TRAILING_SPECIALS:
+        while stripped.endswith(special):
+            stripped = stripped[: -len(special)].rstrip()
+    if not stripped:
+        return text
+
+    if mode == "formula":
+        match = _FORMULA_WRAP_RE.fullmatch(stripped)
+        if not match:
+            return text
         inner = match.group(1)
-        # Refuse to unwrap when the body still contains delimiters: that means the
-        # reply held several formulas (or nested wrappers) and a greedy match would
-        # splice them together.
-        if "\\[" not in inner and "\\]" not in inner:
-            return inner.strip()
+        # Refuse when the body still holds delimiters: the reply contained several
+        # formulas and a greedy match would splice them into invalid LaTeX.
+        if "\\[" in inner or "\\]" in inner:
+            return text
+        return inner.strip()
+
     match = _CODE_FENCE_RE.fullmatch(stripped)
-    if match:
-        return match.group(1).rstrip()
-    return text
+    if not match:
+        return text
+    body = match.group("body")
+    if "```" in body:
+        return text
+    return body.rstrip()
 
 
 '''
-
 DELIM_INJECT_ANCHOR = """        chat_delta = backend_pb2.ChatDelta(
             content=content,"""
-DELIM_INJECT_SNIPPET = """        # [vllm-mineru patch:delim] Strip model-added outer wrappers on recognition replies
-        if content and _DELIM_PROMPT_RE.search(prompt or ""):
-            _unwrapped = _strip_outer_latex_wrappers(content)
-            if _unwrapped != content:
-                content = _unwrapped
+DELIM_INJECT_SNIPPET = """        # [vllm-mineru patch:delim] Normalise model-added wrappers on recognition replies.
+        # Non-streaming only: on the streaming path the deltas have already been
+        # emitted, so rewriting `content` here would desynchronise the final chunk.
+        if not streaming and getattr(self, "default_strip_enrichment_wrappers", False):
+            _delim_mode = _delim_mode_for(request)
+            if _delim_mode:
+                _unwrapped = _strip_outer_latex_wrappers(content, _delim_mode)
+                if _unwrapped != content:
+                    content = _unwrapped
 
 """
 
