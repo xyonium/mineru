@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-r"""Build-time patcher for LocalAI's vLLM backend to support MinerU2.5-Pro.
+"""Build-time patcher for LocalAI's vLLM backend to support MinerU2.5-Pro.
 
 Supports both LocalAI vLLM backend.py generations:
 - Newer (`return SamplingParams(**kwargs)`, post-50ba04681a)
 - Released OCI (`sampling_params = SamplingParams(top_p=0.9, max_tokens=200)` + `return sampling_params`)
 
-Applies four minimal, idempotent, assertion-guarded patches:
+Applies three minimal, idempotent, assertion-guarded patches:
 1. LoadModel(): parses opt-in `options:` entries strictly:
    - `skip_special_tokens:false|true` (critical for <|box_start|>/<|ref_start|>/<fcel>)
    - `no_repeat_ngram_size:<int>` (registers MinerUNoRepeatNGramLogitsProcessor on vLLM V1;
@@ -16,13 +16,6 @@ Applies four minimal, idempotent, assertion-guarded patches:
 3. run.sh: exports absolute `PYTHONPATH` right after `backend_dir=$(dirname $0)` so
    BOTH normal gRPC mode AND multi-node `run.sh serve` mode expose `mineru_logits_processor`
    to spawned vLLM V1 EngineCore workers.
-4. _predict(): strips the model's own outer LaTeX delimiters (`\[ ... \]`) and code
-   fences on *recognition* replies. MinerU2.5-Pro wraps every formula in `\[ ... \]`;
-   both MinerU's renderer (`docvortex` wraps content in `$...$`) and docling
-   (`$$...$$` around FormulaItem.text) add their own delimiters, producing
-   `$$\n\[...\]\n$$` nesting that breaks Markdown/MathML export. Only replies to
-   recognised formula/code prompts are touched, so layout detection and plain text
-   recognition are unaffected.
 """
 
 from __future__ import annotations
@@ -126,105 +119,12 @@ _mineru_abs_backend_dir=$(cd "$backend_dir" && pwd)
 export PYTHONPATH="${_mineru_abs_backend_dir}${PYTHONPATH:+:${PYTHONPATH}}"
 """
 
-DELIM_MARKER = "# [vllm-mineru patch:delim]"
-
-DELIM_HELPER_ANCHOR = "class BackendServicer(backend_pb2_grpc.BackendServicer):"
-DELIM_HELPER_SNIPPET = r'''# [vllm-mineru patch:delim] Strip the model's own outer LaTeX/code wrappers.
-#
-# MinerU2.5-Pro emits formulas as `\\[ ... \\]`. Consumers add their own delimiters:
-#   - MinerU/docvortex `_render_equation` -> `$$\n<content>\n$$`
-#   - docling markdown serializer        -> `$$<FormulaItem.text>$$`
-# so the model's wrapper ends up nested (`$$\n\\[...\\]\n$$`), which breaks
-# Markdown/MathML export (KaTeX/latex2mathml render a literal `\\[`).
-#
-# Only *recognition* replies are normalised: the prompt must carry docling's
-# `<formula>`/`<code>` enrichment tokens or MinerU's "\nFormula Recognition:".
-# Layout detection (which legitimately returns box tokens) and plain text
-# recognition are left untouched.
-_DELIM_PROMPT_RE = re.compile(r"<(?:formula|code)>|Formula Recognition:")
-_FORMULA_WRAP_RE = re.compile(r"^\s*\\\[(.*)\\\]\s*$", re.S)
-_CODE_FENCE_RE = re.compile(r"^\s*```[A-Za-z0-9_+.-]*\s*\n(.*?)\n?```\s*$", re.S)
-
-
-def _strip_outer_latex_wrappers(text):
-    """Drop one layer of model-added outer wrappers, if present."""
-    if not text:
-        return text
-    stripped = text.strip()
-    match = _FORMULA_WRAP_RE.fullmatch(stripped)
-    if match:
-        inner = match.group(1)
-        # Refuse to unwrap when the body still contains delimiters: that means the
-        # reply held several formulas (or nested wrappers) and a greedy match would
-        # splice them together.
-        if "\\[" not in inner and "\\]" not in inner:
-            return inner.strip()
-    match = _CODE_FENCE_RE.fullmatch(stripped)
-    if match:
-        return match.group(1).rstrip()
-    return text
-
-
-'''
-
-DELIM_INJECT_ANCHOR = """        chat_delta = backend_pb2.ChatDelta(
-            content=content,"""
-DELIM_INJECT_SNIPPET = """        # [vllm-mineru patch:delim] Strip model-added outer wrappers on recognition replies
-        if content and _DELIM_PROMPT_RE.search(prompt or ""):
-            _unwrapped = _strip_outer_latex_wrappers(content)
-            if _unwrapped != content:
-                content = _unwrapped
-
-"""
-
 
 def patch_backend_py(backend_py: Path) -> None:
     text = backend_py.read_text(encoding="utf-8")
-    original = text
-
-    if DELIM_MARKER in text:
-        print(f"[patch_backend] {backend_py} already carries the delimiter patch; skipping that part.")
-    else:
-        text = _apply_delimiter_patch(text, backend_py)
-
     if MARKER in text:
-        print(f"[patch_backend] {backend_py} already patched; skipping sampling patches.")
-    else:
-        text = _apply_sampling_patches(text, backend_py)
-
-    if text != original:
-        backend_py.write_text(text, encoding="utf-8")
-        print(f"[patch_backend] Patched {backend_py} successfully.")
-
-
-def _apply_delimiter_patch(text: str, backend_py: Path) -> str:
-    """Insert the wrapper-stripping helper and its call site."""
-    if "def _predict(" not in text:
-        # Minimal fixtures / generation-only backends have no sampling loop to hook.
-        print(f"[patch_backend] {backend_py} has no _predict(); delimiter patch not applicable.")
-        return text
-    if text.count(DELIM_HELPER_ANCHOR) != 1:
-        raise RuntimeError(
-            f"Expected exactly 1 {DELIM_HELPER_ANCHOR!r} anchor in {backend_py}, "
-            f"found {text.count(DELIM_HELPER_ANCHOR)}"
-        )
-    if text.count(DELIM_INJECT_ANCHOR) != 1:
-        raise RuntimeError(
-            f"Expected exactly 1 chat_delta anchor in {backend_py}, "
-            f"found {text.count(DELIM_INJECT_ANCHOR)}"
-        )
-    if "\nimport re\n" not in text:
-        if text.count("\nimport json\n") != 1:
-            raise RuntimeError(f"Expected exactly 1 `import json` in {backend_py}")
-        text = text.replace("\nimport json\n", "\nimport json\nimport re\n", 1)
-
-    text = text.replace(DELIM_HELPER_ANCHOR, DELIM_HELPER_SNIPPET + DELIM_HELPER_ANCHOR, 1)
-    text = text.replace(DELIM_INJECT_ANCHOR, DELIM_INJECT_SNIPPET + DELIM_INJECT_ANCHOR, 1)
-    return text
-
-
-def _apply_sampling_patches(text: str, backend_py: Path) -> str:
-    """Original three sampling/PYTHONPATH patches (renamed body)."""
+        print(f"[patch_backend] {backend_py} already patched; skipping.")
+        return
 
     if "import dataclasses" not in text:
         raise RuntimeError(f"Expected `import dataclasses` in {backend_py}")
@@ -248,7 +148,8 @@ def _apply_sampling_patches(text: str, backend_py: Path) -> str:
             f"(kwargs={text.count(SAMPLING_KWARGS_ANCHOR)}, obj={text.count(SAMPLING_OBJ_ANCHOR)})"
         )
 
-    return text
+    backend_py.write_text(text, encoding="utf-8")
+    print(f"[patch_backend] Patched {backend_py} successfully.")
 
 
 def patch_run_sh(run_sh: Path) -> None:
