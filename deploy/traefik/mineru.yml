@@ -1,53 +1,72 @@
-# Traefik file-provider router for MinerU 4.x (V1 API + WebUI) running on 192.168.254.70
+# Traefik file-provider router for MinerU 4.x (WebUI + V1 API) running on gpu.savorcare.com
 #
-# Drop this file into the Traefik dynamic-config directory on the Traefik host,
-# next to the existing `localai` entry (e.g. /etc/traefik/dynamic/mineru.yml).
+# Drop this file into the Traefik dynamic-config directory on the Traefik host
+# (/opt/traefik/dynamic/mineru.yml in our setup).
 #
 # Deliberately does NOT set a certResolver: routers use the default TLS store so
-# the certificate already configured for the other services is reused. Traefik's
-# default certificate is served when no resolver matches the SNI.
+# the certificate already configured for the other services is reused.
 #
-# Ports published by docker/compose on the MinerU host:
-#   8800 -> MinerU V1 API  (what Open WebUI talks to)
-#   7860 -> MinerU WebUI   (Gradio UI for humans)
+# One hostname, two disjoint path namespaces:
+#   /v1/*      -> MinerU V1 API (published as :8800 on the host)
+#   everything -> Gradio WebUI  (published as :7860 on the host)
+#
+# The V1 API lives entirely under /v1 (see /openapi.json), while Gradio serves
+# its own endpoints under /gradio_api and the root path. WebUI returns 404 for
+# /v1/*, so the PathPrefix below is unambiguous.
 
 http:
   routers:
     # --- WebUI for humans -------------------------------------------------
     mineru:
-      rule: "Host(`mineru.savorcare.com`)"
+      rule: Host(`mineru.savorcare.com`)
       entryPoints:
         - websecure
-      service: mineru-webui
+      service: mineru
+      priority: 100
       tls: {}
 
-    mineru-http:
-      rule: "Host(`mineru.savorcare.com`)"
+    mineruhttp:
+      rule: Host(`mineru.savorcare.com`)
       entryPoints:
         - web
-      service: mineru-webui
+      service: mineru
+      middlewares:
+        - mineru-redirect-https
+      priority: 100
 
     # --- V1 API for Open WebUI / integrations -----------------------------
     mineru-api:
-      rule: "Host(`mineru-api.savorcare.com`)"
+      rule: Host(`mineru.savorcare.com`) && PathPrefix(`/v1`)
       entryPoints:
         - websecure
       service: mineru-api
+      priority: 200
       tls: {}
 
     mineru-api-http:
-      rule: "Host(`mineru-api.savorcare.com`)"
+      rule: Host(`mineru.savorcare.com`) && PathPrefix(`/v1`)
       entryPoints:
         - web
       service: mineru-api
+      middlewares:
+        - mineru-redirect-https
+      priority: 200
+
+  middlewares:
+    mineru-redirect-https:
+      redirectScheme:
+        scheme: https
+        permanent: true
 
   services:
-    mineru-webui:
+    mineru:
       loadBalancer:
         servers:
-          - url: "http://192.168.254.70:7860"
+          - url: "http://gpu.savorcare.com:7860"
+        passHostHeader: true
 
     mineru-api:
       loadBalancer:
         servers:
-          - url: "http://192.168.254.70:8800"
+          - url: "http://gpu.savorcare.com:8800"
+        passHostHeader: true

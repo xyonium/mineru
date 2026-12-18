@@ -111,8 +111,14 @@ def test_traefik_file_provider_config():
     # No certResolver: must reuse the default TLS store
     assert routers["mineru"]["tls"] == {}
     assert "certResolver" not in routers["mineru"]["tls"]
-    assert services["mineru-api"]["loadBalancer"]["servers"][0]["url"] == "http://192.168.254.70:8800"
-    assert services["mineru-webui"]["loadBalancer"]["servers"][0]["url"] == "http://192.168.254.70:7860"
+    # API shares the WebUI hostname under the disjoint /v1 path prefix
+    assert routers["mineru-api"]["rule"] == "Host(`mineru.savorcare.com`) && PathPrefix(`/v1`)"
+    assert routers["mineru-api"]["tls"] == {}
+    assert routers["mineru-api"]["priority"] > routers["mineru"]["priority"]
+    assert routers["mineru-api-http"]["rule"] == routers["mineru-api"]["rule"]
+    assert routers["mineru-api-http"]["middlewares"] == ["mineru-redirect-https"]
+    assert services["mineru-api"]["loadBalancer"]["servers"][0]["url"] == "http://gpu.savorcare.com:8800"
+    assert services["mineru"]["loadBalancer"]["servers"][0]["url"] == "http://gpu.savorcare.com:7860"
 
 
 def test_traefik_readme_documents_both_providers():

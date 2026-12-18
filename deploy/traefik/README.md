@@ -5,7 +5,18 @@ MinerU publishes two ports on the Docker host:
 | Port | Service |
 | --- | --- |
 | `7860` | Gradio WebUI (for humans) |
-| `8800` | V1 API (what Open WebUI calls) |
+| `8800` | V1 API (what Open WebUI calls; all routes live under `/v1`) |
+
+Both are exposed behind **one hostname** (`mineru.savorcare.com`), split by path:
+
+| Path | Backend |
+| --- | --- |
+| `/v1/*` | V1 API on `:8800` |
+| everything else (including `/gradio_api/*`) | Gradio WebUI on `:7860` |
+
+This is unambiguous because every MinerU V1 API endpoint is under `/v1` (see
+`/openapi.json`), while Gradio serves its endpoints under `/gradio_api` and the root path.
+The WebUI returns 404 for `/v1/*`.
 
 Pick **one** of the two approaches below, depending on where Traefik runs.
 
@@ -16,10 +27,11 @@ Pick **one** of the two approaches below, depending on where Traefik runs.
 Traefik watches a dynamic-config directory (`/opt/traefik/dynamic` on our reverse-proxy
 host). Copy [`mineru.yml`](mineru.yml) there.
 
-It routes `mineru.savorcare.com` to `http://gpu.savorcare.com:7860` and deliberately does
-**not** set a `certResolver`, so the router reuses the default certificate store
-(`tls.yml` → `/certs/savorcare.com/fullchain.pem`). Traefik hot-reloads file-provider
-changes, so no restart is needed.
+It routes `mineru.savorcare.com/v1/*` to the API at `http://gpu.savorcare.com:8800` and
+everything else on that host to the WebUI at `http://gpu.savorcare.com:7860`. It
+deliberately does **not** set a `certResolver`, so the routers reuse the default
+certificate store (`tls.yml` → `/certs/savorcare.com/fullchain.pem`). Traefik hot-reloads
+file-provider changes, so no restart is needed.
 
 ```bash
 scp deploy/traefik/mineru.yml eli@dockerno1:/tmp/mineru.yml
@@ -32,8 +44,13 @@ Verify:
 
 ```bash
 curl -s http://127.0.0.1:8080/api/http/routers    | grep mineru   # on the Traefik host
-curl -sI https://mineru.savorcare.com | head -n 1
+curl -sI https://mineru.savorcare.com/ | head -n 1                 # WebUI -> 200
+curl -s https://mineru.savorcare.com/v1/health                    # API   -> 200
+curl -sI https://mineru.savorcare.com/v1/health | head -n 1
 ```
+
+Open WebUI can therefore use `https://mineru.savorcare.com` as its MinerU API base URL
+(it appends `/v1/tasks` and friends itself) without any direct route to the GPU host.
 
 > Keep the file provider copy in sync with this directory. Traefik's own config is not
 > under GitOps, so this repo copy is the source of truth.
@@ -60,19 +77,25 @@ services:
       - "traefik.http.routers.mineru.rule=Host(`mineru.savorcare.com`)"
       - "traefik.http.routers.mineru.entrypoints=websecure"
       - "traefik.http.routers.mineru.service=mineru-webui"
+      - "traefik.http.routers.mineru.priority=100"
       - "traefik.http.routers.mineruhttp.rule=Host(`mineru.savorcare.com`)"
       - "traefik.http.routers.mineruhttp.entrypoints=web"
       - "traefik.http.routers.mineruhttp.service=mineru-webui"
       - "traefik.http.routers.mineruhttp.middlewares=mineru-https-redirect"
+      - "traefik.http.routers.mineruhttp.priority=100"
       - "traefik.http.services.mineru-webui.loadbalancer.server.port=7860"
 
-      # V1 API (:8000 inside the container, published as 8800 on the host)
-      - "traefik.http.routers.mineruapi.rule=Host(`mineru-api.savorcare.com`)"
+      # V1 API (:8000 inside the container, published as 8800 on the host).
+      # Same host, narrower path rule -> higher priority than the WebUI router.
+      - "traefik.http.routers.mineruapi.rule=Host(`mineru.savorcare.com`) && PathPrefix(`/v1`)"
       - "traefik.http.routers.mineruapi.entrypoints=websecure"
       - "traefik.http.routers.mineruapi.service=mineru-api"
-      - "traefik.http.routers.mineruapihttp.rule=Host(`mineru-api.savorcare.com`)"
+      - "traefik.http.routers.mineruapi.priority=200"
+      - "traefik.http.routers.mineruapihttp.rule=Host(`mineru.savorcare.com`) && PathPrefix(`/v1`)"
       - "traefik.http.routers.mineruapihttp.entrypoints=web"
       - "traefik.http.routers.mineruapihttp.service=mineru-api"
+      - "traefik.http.routers.mineruapihttp.middlewares=mineru-https-redirect"
+      - "traefik.http.routers.mineruapihttp.priority=200"
       - "traefik.http.services.mineru-api.loadbalancer.server.port=8000"
 
       - "traefik.http.middlewares.mineru-https-redirect.redirectscheme.scheme=https"
