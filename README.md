@@ -79,6 +79,25 @@
 
 由于 Arcane 的拉取策略在未改 Compose/env 时不会主动重拉同名 `:latest`，推荐在 Arcane 环境变量或 `deploy/.env` 中用不可变 tag / digest 指定 `MINERU_IMAGE`（例如每次构建产出的 `ghcr.io/xyonium/mineru-app:sha-<commit>` 或 `@sha256:...`），变更后触发 Arcane 重新部署。当未来 MinerU 升级新 VLM 版本（如从 `2605` 升至更新版本）时，容器启动脚本会自动向 LocalAI 注册并下载新版本模型。
 
+### 通过 Traefik 共用域名（WebUI + API）
+
+MinerU 的 WebUI（`:7860`）与 V1 API（`:8800`）可以挂到同一个域名上，靠路径区分：
+
+| 路径 | 后端 |
+| :--- | :--- |
+| `/v1/*` | V1 API（`:8800`） |
+| 其余（含 `/gradio_api/*`） | Gradio WebUI（`:7860`） |
+
+依据是 MinerU 4.x 的所有 V1 API 都在 `/v1/` 下（见 `/openapi.json`），而 Gradio 使用
+`/gradio_api` 和根路径，对 `/v1/*` 返回 404，所以不会冲突。完整配置见
+[`deploy/traefik/`](deploy/traefik/)。
+
+> **反代后面必须信任 `X-Forwarded-Proto`**：Traefik 终止 TLS 后以 HTTP 转发，API 会用请求的
+> scheme 生成任务里的绝对上传/结果 URL。`deploy/compose.yaml` 默认设置
+> `FORWARDED_ALLOW_IPS=192.168.254.0/24,127.0.0.1,::1`（uvicorn 从该变量读取可信代理），
+> 这样返回的 URL 才是 `https://mineru.savorcare.com/...`。若缺失，URL 会变成 `http://...`，
+> Open WebUI 只对同源 `https://` URL 附带 Bearer key，表现为上传/下载 401。
+
 ---
 
 ## 手工向 LocalAI 注册（可选）
@@ -393,7 +412,7 @@ bash scripts/handoff_backend_to_gpu.sh
 
 - **Content Extraction Engine**：`MinerU`
 - **Mode**：`Local`
-- **MinerU API URL**：`http://mineru:8000`（或宿主机地址）
+- **MinerU API URL**：`http://mineru:8000`（同 Docker 网络）、`http://gpu.savorcare.com:8800`（内网直连），或经 Traefik 的 `https://mineru.savorcare.com`（推荐；API 路径 `/v1/*` 会自动路由到 8800）
 - **MinerU API Key**：与 `MINERU_API_KEY` 一致（若启用）
 - **MinerU Params**：`{"tier": "standard"}`
 - **MinerU File Extensions**：

@@ -36,21 +36,12 @@ http:
 
     # --- V1 API for Open WebUI / integrations -----------------------------
     mineru-api:
-      rule: Host(`mineru.savorcare.com`) && PathPrefix(`/v1`)
+      rule: Host(`mineru.savorcare.com`) && PathPrefix(`/v1/`)
       entryPoints:
         - websecure
       service: mineru-api
       priority: 200
       tls: {}
-
-    mineru-api-http:
-      rule: Host(`mineru.savorcare.com`) && PathPrefix(`/v1`)
-      entryPoints:
-        - web
-      service: mineru-api
-      middlewares:
-        - mineru-redirect-https
-      priority: 200
 
   middlewares:
     mineru-redirect-https:

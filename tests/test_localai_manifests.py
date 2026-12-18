@@ -46,6 +46,8 @@ def test_arcane_gitops_bundle_and_security_hygiene():
     assert svc["environment"]["LOCALAI_URL"] == "${LOCALAI_URL-}"
     assert svc["environment"]["LOCALAI_VLM_BACKEND"] == "${LOCALAI_VLM_BACKEND-vllm-mineru}"
     assert svc["environment"]["VLM_MODEL_SYNC_ENGINE"] == "${VLM_MODEL_SYNC_ENGINE-}"
+    # Reverse proxy terminates TLS; uvicorn must trust X-Forwarded-Proto from it
+    assert svc["environment"]["FORWARDED_ALLOW_IPS"] == "${FORWARDED_ALLOW_IPS-192.168.254.0/24,127.0.0.1,::1}"
     assert svc["healthcheck"]["test"] == ["CMD", "/app/healthcheck.sh"]
     assert "127.0.0.1:8800" in svc["ports"][0]
     assert "no-new-privileges:true" in svc["security_opt"]
@@ -112,11 +114,12 @@ def test_traefik_file_provider_config():
     assert routers["mineru"]["tls"] == {}
     assert "certResolver" not in routers["mineru"]["tls"]
     # API shares the WebUI hostname under the disjoint /v1 path prefix
-    assert routers["mineru-api"]["rule"] == "Host(`mineru.savorcare.com`) && PathPrefix(`/v1`)"
+    assert routers["mineru-api"]["rule"] == "Host(`mineru.savorcare.com`) && PathPrefix(`/v1/`)"
     assert routers["mineru-api"]["tls"] == {}
     assert routers["mineru-api"]["priority"] > routers["mineru"]["priority"]
-    assert routers["mineru-api-http"]["rule"] == routers["mineru-api"]["rule"]
-    assert routers["mineru-api-http"]["middlewares"] == ["mineru-redirect-https"]
+    assert "mineru-api-http" not in routers
+    # HTTP is handled by the host-wide redirect router
+    assert routers["mineruhttp"]["middlewares"] == ["mineru-redirect-https"]
     assert services["mineru-api"]["loadBalancer"]["servers"][0]["url"] == "http://gpu.savorcare.com:8800"
     assert services["mineru"]["loadBalancer"]["servers"][0]["url"] == "http://gpu.savorcare.com:7860"
 

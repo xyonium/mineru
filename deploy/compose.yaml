@@ -49,6 +49,11 @@ services:
       MINERU_API_KEY: "${MINERU_API_KEY-}"
       MINERU_API_URL: "${MINERU_API_URL-}"
       MINERU_API_STARTUP_TIMEOUT: "${MINERU_API_STARTUP_TIMEOUT-90}"
+      # Uvicorn only trusts X-Forwarded-Proto from these addresses (comma separated,
+      # CIDR allowed). Traefik terminates TLS on dockerno1 (192.168.254.0/24) and
+      # forwards plain HTTP; without this MinerU generates http:// upload/result URLs,
+      # and Open WebUI will not attach its Bearer key to them -> 401 on upload/download.
+      FORWARDED_ALLOW_IPS: "${FORWARDED_ALLOW_IPS-192.168.254.0/24,127.0.0.1,::1}"
 
       # --- Lightweight Local Small Models (ONNX CPU, persisted in volume) ---
       MINERU_HOME: "/data/mineru"

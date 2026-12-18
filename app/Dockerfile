@@ -42,6 +42,9 @@ ENV PYTHONUNBUFFERED=1 \
     MINERU_API_HOST=0.0.0.0 \
     MINERU_API_PORT=8000 \
     MINERU_API_STARTUP_TIMEOUT=90 \
+    # Trust X-Forwarded-Proto only from the LAN reverse proxy/localhost so task
+    # upload/result URLs keep https:// when TLS terminates at Traefik.
+    FORWARDED_ALLOW_IPS=192.168.254.0/24,127.0.0.1,::1 \
     MINERU_API_KEY="" \
     MINERU_WEBUI_HOST=0.0.0.0 \
     MINERU_WEBUI_PORT=7860 \
