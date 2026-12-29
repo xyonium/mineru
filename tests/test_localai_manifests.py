@@ -51,7 +51,7 @@ def test_arcane_gitops_bundle_and_security_hygiene():
     assert svc["healthcheck"]["test"] == ["CMD", "/app/healthcheck.sh"]
     assert svc["environment"]["MINERU_TASK_TIMEOUT"] == "${MINERU_TASK_TIMEOUT-7200}"
     assert svc["environment"]["MINERU_WATCHDOG_ENABLED"] == "${MINERU_WATCHDOG_ENABLED-true}"
-    assert int(svc["healthcheck"]["timeout"]) >= 10
+    assert svc["healthcheck"]["timeout"] == "10s"
     assert "127.0.0.1:8800" in svc["ports"][0]
     assert "no-new-privileges:true" in svc["security_opt"]
     assert "ALL" in svc["cap_drop"]
