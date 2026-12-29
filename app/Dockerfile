@@ -1,12 +1,14 @@
 # Ultra-lightweight MinerU 4.x unified API + WebUI image (CPU / ONNX only)
 # - No PyTorch, no CUDA, no bundled model weights
-# - Native DocVortex support for .doc/.docx/.xls/.xlsx/.ppt/.pptx/.rtf/.odt/.epub/.ofd/.html/.csv
+# - Includes `mineru[webui]` (from MinerU 4.5 WebUI lives in separate `mineru-webui` package;
+#   plain `mineru` no longer pulls gradio and `mineru-kit webui` exits 1 without it).
+# - Exact pin busts BuildKit pip-layer cache on version bumps and keeps mineru == mineru-webui.
 # - Delegates heavy VLM inference (MinerU2.5-Pro) to LocalAI or any OpenAI-compatible VLM endpoint
 # - Single image supports MINERU_MODE=api | webui | all
 
 FROM python:3.12-slim
 
-ARG MINERU_VERSION_SPEC="mineru>=4.0,<5"
+ARG MINERU_VERSION_SPEC="mineru[webui]==4.5.6"
 
 RUN apt-get update && \
     apt-get install -y --no-install-recommends \

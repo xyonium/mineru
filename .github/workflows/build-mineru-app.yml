@@ -18,9 +18,9 @@ on:
   workflow_dispatch:
     inputs:
       mineru_version_spec:
-        description: 'Pip version specifier for MinerU (e.g. mineru>=4.0,<5)'
+        description: 'Pip version specifier for MinerU (must include [webui], e.g. mineru[webui]==4.5.6)'
         required: false
-        default: 'mineru>=4.0,<5'
+        default: 'mineru[webui]==4.5.6'
 
 permissions:
   contents: read
@@ -63,11 +63,17 @@ jobs:
 
       - name: Validate mineru_version_spec input
         env:
-          SPEC: ${{ inputs.mineru_version_spec || 'mineru>=4.0,<5' }}
+          SPEC: ${{ inputs.mineru_version_spec || 'mineru[webui]==4.5.6' }}
         run: |
-          PATTERN='^[A-Za-z0-9_.<>=!~,[:space:]-]+$'
+          PATTERN='^([A-Za-z0-9_.<>=!~,[:space:]-]|\[|\])+$'
           if [[ ! "$SPEC" =~ $PATTERN ]]; then
             echo "Invalid MINERU_VERSION_SPEC: $SPEC" >&2
+            exit 1
+          fi
+          # MinerU >=4.5 moved Gradio/WebUI into a separate package; without [webui]
+          # `mineru-kit webui` exits 1 and drags down the whole `all`-mode container.
+          if [[ "$SPEC" != *"[webui]"* ]]; then
+            echo "MINERU_VERSION_SPEC must include [webui] extra (e.g. mineru[webui]==4.5.6)" >&2
             exit 1
           fi
           echo "MINERU_VERSION_SPEC=$SPEC" >> "$GITHUB_ENV"
@@ -99,7 +105,14 @@ jobs:
         uses: docker/build-push-action@v6
         with:
           context: ./app
-          push: ${{ github.event_name != 'pull_request' }}
+          # Build into the local Docker daemon first so smoke checks run BEFORE anything
+          # is pushed to ghcr.io. A broken upstream release must never overwrite `:latest`.
+          push: false
+          load: true
+          # No attestation manifests: otherwise every cache-hit rebuild produces a new
+          # outer index digest and Arcane reports a bogus image update with identical layers.
+          provenance: false
+          sbom: false
           build-args: |
             MINERU_VERSION_SPEC=${{ env.MINERU_VERSION_SPEC }}
           tags: ${{ env.IMAGE_TAGS }}
@@ -109,3 +122,35 @@ jobs:
             org.opencontainers.image.licenses=Apache-2.0
           cache-from: type=gha,scope=mineru-app
           cache-to: type=gha,mode=max,scope=mineru-app
+
+      - name: Smoke-test built image (WebUI deps, CLI flags, lightweight footprint)
+        run: |
+          IMAGE="$(echo "${{ github.repository }}" | tr '[:upper:]' '[:lower:]')"
+          IMAGE="ghcr.io/${IMAGE}-app:latest"
+          echo "Smoke-testing ${IMAGE} ..."
+          # --entrypoint is required because app/entrypoint.sh forwards extra args to `mineru-kit`.
+          docker run --rm --entrypoint python3 \
+            -e MINERU_WARMUP=false \
+            -e MINERU_HOME=/tmp/mineru-smoke \
+            "$IMAGE" -c '
+          import importlib.util
+          from mineru.kit.commands.webui import _require_webui
+          from mineru.model.registry import small_model_repo, vlm_model_repo
+          from mineru.version import __version__
+          _require_webui()
+          assert importlib.util.find_spec("torch") is None, "torch must NOT be installed in lightweight image"
+          print("smoke OK:", __version__, small_model_repo("onnx").name, vlm_model_repo("vllm").name)
+          '
+          # Verify CLI flags used by entrypoint.sh exist in this MinerU version
+          docker run --rm --entrypoint mineru-kit "$IMAGE" api-server --help | grep -q -- '--concurrency'
+          docker run --rm --entrypoint mineru-kit "$IMAGE" api-server --help | grep -q -- '--api-key'
+          docker run --rm --entrypoint mineru-kit "$IMAGE" webui --help | grep -q -- '--api-url'
+
+      - name: Push verified image tags to GHCR
+        if: github.event_name != 'pull_request'
+        run: |
+          IFS=',' read -ra TAG_ARRAY <<< "${IMAGE_TAGS}"
+          for tag in "${TAG_ARRAY[@]}"; do
+            echo "Pushing ${tag}"
+            docker push "${tag}"
+          done

@@ -3,7 +3,8 @@
 面向私有部署与 **Open WebUI** 的极简 **MinerU 4.x** 解决方案：
 
 1. **极致轻量合一镜像（`ghcr.io/xyonium/mineru-app:latest`）**：
-   - 基于 `python:3.12-slim`，非 root（`uid 10001`）运行，仅安装基础包 `mineru>=4.0,<5`（**不含 PyTorch、不含 CUDA、不内置模型权重**），体积约 1GB；
+   - 基于 `python:3.12-slim`，非 root（`uid 10001`）运行，精确安装 `mineru[webui]==4.5.6`（**不含 PyTorch、不含 CUDA、不内置模型权重**），体积约 1.2GB；
+   - **为什么必须带 `[webui]`**：MinerU **4.5.0 起把 Gradio WebUI 拆到独立包 `mineru-webui`**，基础包 `mineru` 不再包含 `gradio` 等依赖，只装裸 `mineru` 时 `mineru-kit webui` 会立即退出（exit 1）并连带整个 `all` 模式容器崩溃重启。精确 pin 同时保证 `mineru` 与 `mineru-webui` 版本严格一致，并让版本号变更天然击穿 BuildKit 的 pip 层缓存；
    - 单镜像支持 `MINERU_MODE=api | webui | all`，默认 `all` 同时提供 V1 API（`:8000`）与轻量 Gradio WebUI（`:7860`，复用本地 API 不重复占内存），支持 `MINERU_API_KEY` 鉴权与按模式自适应健康检查（`healthcheck.sh`）；
    - 通过内置 **DocVortex** 原生支持 `.pdf`、图片、`.doc/.docx`、`.xls/.xlsx`、`.ppt/.pptx`、`.rtf`、`.odt/.ods/.odp`、`.epub`、`.ofd`、`.html/.mhtml`、`.csv` 等全量常见办公文档。
 2. **自定义 LocalAI OCI 后端（`ghcr.io/xyonium/mineru-localai-backend:cuda12` / `:cuda12-v100` / `:cuda13`，`cuda12` 约 5.8 GB）**：
@@ -77,7 +78,22 @@
 
 ### 升级与模型自动演进
 
-由于 Arcane 的拉取策略在未改 Compose/env 时不会主动重拉同名 `:latest`，推荐在 Arcane 环境变量或 `deploy/.env` 中用不可变 tag / digest 指定 `MINERU_IMAGE`（例如每次构建产出的 `ghcr.io/xyonium/mineru-app:sha-<commit>` 或 `@sha256:...`），变更后触发 Arcane 重新部署。当未来 MinerU 升级新 VLM 版本（如从 `2605` 升至更新版本）时，容器启动脚本会自动向 LocalAI 注册并下载新版本模型。
+由于 Arcane 的拉取策略在未改 Compose/env 时不会主动重拉同名 `:latest`，推荐在 Arcane 环境变量或 `deploy/.env` 中用不可变 tag / digest 指定 `MINERU_IMAGE`（例如每次构建产出的 `ghcr.io/xyonium/mineru-app:sha-<commit>` 或 `@sha256:...`），变更后触发 Arcane 重新部署。
+
+**版本升级机制（避免“假更新”）**：
+
+- 版本默认精确 pin（如 `mineru[webui]==4.5.6`），每周日定时构建主要用于重跑测试与冒烟检查；构建使用 `provenance: false`，若镜像层无变化，registry 上的外层 manifest digest 也不会变，Arcane **不会反复弹出“假镜像更新”**。
+- CI 采用**先构建到本地并冒烟测试（WebUI 依赖、无 torch、CLI 参数），通过后才 `docker push`**。手动 `workflow_dispatch` 试新版时，若上游有破坏性变更，只会在 CI 失败，不会污染 `:latest`。
+- 要正式升级 MinerU 版本：修改 `app/Dockerfile` 的 `ARG MINERU_VERSION_SPEC`（或手动触发 workflow 并填 `mineru[webui]==<新版本>`）合并到 `main`。
+- 当未来 MinerU 升级新 VLM 版本（如从 `2605` 升至更新版本）时，容器启动脚本会自动向 LocalAI 注册并下载新版本模型。
+
+#### 从 4.4 升级到 4.5（本次升级说明）
+
+- **计算架构不变**：
+  - **大模型（VLM，`MinerU2.5-Pro-2605-1.2B`）仍在 LocalAI 的 `vllm-mineru` 后端跑**（vLLM 0.19.1 + torch 2.10.0+cu129 sm_70 补丁），权重、后端镜像、`skip_special_tokens:false` 和 no-repeat n-gram 处理器全部不变，也不会重复下载。
+  - **小模型（版面 / OCR / 公式 / 表格 ONNX）仍在 `mineru-app` 容器内用 CPU 跑**。4.5 将小模型仓从 `MinerU-4_models_onnx` 更换为 `MinerU-4.5_models_onnx`（约 **433 MB**，比 4.4 小一半），首次启动会自动下载到持久化卷 `mineru_data`（旧的 4.4 小模型保留不删，便于回滚），首次健康检查就绪约多花 1–2 分钟。
+- **输出格式注意**：PDF 裁图默认改为 `.webp`（4.5.4 起 `quality=90`），结果 zip 更小；`middle_json` 升至 `2.1`（视觉块顶层 `bbox` 包含题注，仅取主体需读 `block.body.bbox`）。Content List / Markdown 与 Open WebUI 对接不受影响。
+- **回滚**：在 Arcane 环境变量把 `MINERU_IMAGE` 指回旧版本 digest（例如 4.4.6 的 `jcr.savorcare.com/ghcr/xyonium/mineru-app@sha256:0593c671e07ab0685918bdd0c7e17c9c24d83109e54bf19efe33c27e1e40d5ed`）并 Redeploy 即可，卷内旧小模型仍在。
 
 ### 通过 Traefik 共用域名（WebUI + API）
 
