@@ -6,12 +6,14 @@ on:
     paths:
       - 'app/**'
       - 'tests/**'
+      - 'deploy/**'
       - '.github/workflows/build-mineru-app.yml'
   pull_request:
     branches: [ main ]
     paths:
       - 'app/**'
       - 'tests/**'
+      - 'deploy/**'
       - '.github/workflows/build-mineru-app.yml'
   schedule:
     - cron: '0 2 * * 0'
@@ -21,6 +23,11 @@ on:
         description: 'Pip version specifier for MinerU (must include [webui], e.g. mineru[webui]==4.5.6)'
         required: false
         default: 'mineru[webui]==4.5.6'
+      push_latest:
+        description: 'Also publish to :latest (defaults to false for manual test runs)'
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -65,7 +72,12 @@ jobs:
         env:
           SPEC: ${{ inputs.mineru_version_spec || 'mineru[webui]==4.5.6' }}
         run: |
-          PATTERN='^([A-Za-z0-9_.<>=!~,[:space:]-]|\[|\])+$'
+          # Only plain space (not [:space:], which includes \n and \r for $GITHUB_ENV injection)
+          PATTERN='^([A-Za-z0-9_.<>=!~, -]|\[|\])+$'
+          if [[ "$SPEC" == *$'\n'* || "$SPEC" == *$'\r'* || "$SPEC" == *$'\t'* ]]; then
+            echo "Newlines/tabs are not allowed in MINERU_VERSION_SPEC" >&2
+            exit 1
+          fi
           if [[ ! "$SPEC" =~ $PATTERN ]]; then
             echo "Invalid MINERU_VERSION_SPEC: $SPEC" >&2
             exit 1
@@ -93,18 +105,28 @@ jobs:
         run: |
           REPO=$(echo "${{ github.repository }}" | tr '[:upper:]' '[:lower:]')
           echo "IMAGE_REPOSITORY=${REPO}" >> "$GITHUB_ENV"
-          TAGS="ghcr.io/${REPO}-app:latest"
-          if [ "${{ github.event_name }}" = "push" ]; then
-            TAGS="${TAGS},ghcr.io/${REPO}-app:sha-${{ github.sha }}"
+          SHA_TAG="ghcr.io/${REPO}-app:sha-${{ github.sha }}"
+          LATEST_TAG="ghcr.io/${REPO}-app:latest"
+          RUN_TAG="ghcr.io/${REPO}-app:run-${{ github.run_id }}"
+          PUBLISH_LATEST="false"
+          if [ "${{ github.event_name }}" = "push" ] || [ "${{ github.event_name }}" = "schedule" ]; then
+            PUBLISH_LATEST="true"
+          elif [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ "${{ inputs.push_latest }}" = "true" ]; then
+            PUBLISH_LATEST="true"
+          fi
+          # Immutable sha tag first (smoke tests use it), :latest LAST so a failed immutable push never half-publishes.
+          if [ "$PUBLISH_LATEST" = "true" ]; then
+            TAGS="${SHA_TAG},${LATEST_TAG}"
           else
-            TAGS="${TAGS},ghcr.io/${REPO}-app:run-${{ github.run_id }}"
+            TAGS="${SHA_TAG},${RUN_TAG}"
           fi
           echo "IMAGE_TAGS=${TAGS}" >> "$GITHUB_ENV"
 
-      - name: Build and push MinerU lightweight API+WebUI image
+      - name: Build and load MinerU lightweight API+WebUI image
         uses: docker/build-push-action@v6
         with:
           context: ./app
+          platforms: linux/amd64
           # Build into the local Docker daemon first so smoke checks run BEFORE anything
           # is pushed to ghcr.io. A broken upstream release must never overwrite `:latest`.
           push: false
@@ -125,8 +147,7 @@ jobs:
 
       - name: Smoke-test built image (WebUI deps, CLI flags, lightweight footprint)
         run: |
-          IMAGE="$(echo "${{ github.repository }}" | tr '[:upper:]' '[:lower:]')"
-          IMAGE="ghcr.io/${IMAGE}-app:latest"
+          IMAGE="${IMAGE_TAGS%%,*}"
           echo "Smoke-testing ${IMAGE} ..."
           # --entrypoint is required because app/entrypoint.sh forwards extra args to `mineru-kit`.
           docker run --rm --entrypoint python3 \
@@ -141,10 +162,13 @@ jobs:
           assert importlib.util.find_spec("torch") is None, "torch must NOT be installed in lightweight image"
           print("smoke OK:", __version__, small_model_repo("onnx").name, vlm_model_repo("vllm").name)
           '
-          # Verify CLI flags used by entrypoint.sh exist in this MinerU version
-          docker run --rm --entrypoint mineru-kit "$IMAGE" api-server --help | grep -q -- '--concurrency'
-          docker run --rm --entrypoint mineru-kit "$IMAGE" api-server --help | grep -q -- '--api-key'
-          docker run --rm --entrypoint mineru-kit "$IMAGE" webui --help | grep -q -- '--api-url'
+          # Avoid `docker run ... | grep -q` (grep -q closes pipe early -> SIGPIPE 141 under pipefail).
+          API_HELP=$(docker run --rm --entrypoint mineru-kit "$IMAGE" api-server --help)
+          grep -q -- '--concurrency' <<< "$API_HELP"
+          grep -q -- '--api-key' <<< "$API_HELP"
+          grep -q -- '--task-timeout' <<< "$API_HELP"
+          WEBUI_HELP=$(docker run --rm --entrypoint mineru-kit "$IMAGE" webui --help)
+          grep -q -- '--api-url' <<< "$WEBUI_HELP"
 
       - name: Push verified image tags to GHCR
         if: github.event_name != 'pull_request'

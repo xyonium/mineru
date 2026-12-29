@@ -95,6 +95,26 @@
 - **输出格式注意**：PDF 裁图默认改为 `.webp`（4.5.4 起 `quality=90`），结果 zip 更小；`middle_json` 升至 `2.1`（视觉块顶层 `bbox` 包含题注，仅取主体需读 `block.body.bbox`）。Content List / Markdown 与 Open WebUI 对接不受影响。
 - **回滚**：在 Arcane 环境变量把 `MINERU_IMAGE` 指回旧版本 digest（例如 4.4.6 的 `jcr.savorcare.com/ghcr/xyonium/mineru-app@sha256:0593c671e07ab0685918bdd0c7e17c9c24d83109e54bf19efe33c27e1e40d5ed`）并 Redeploy 即可，卷内旧小模型仍在。
 
+### 超大文档 `task_timeout` 熔断与容器自愈（重要运维说明）
+
+MinerU 4.x（4.4 与 4.5 一致）的 `ExecutionStore` 对两类错误采用**永久内存熔断**（设计意图是防止卡死的同步工作线程继续抢占资源，等待外部编排器重启容器）：
+
+- 单个任务超过 `--task-timeout`（上游默认 `3600s`）→ `_timeout_error` 永久锁死；
+- 推理引擎致命错误（`engine_dead`）。
+
+触发后表现：**`/v1/health` 和新任务提交都持续返回 `503`**（响应体 `error.code = "task_timeout"`），但主进程还活着。而 Docker 的 `restart: unless-stopped` **只在进程退出时重启，不会因 `unhealthy` 重启**；同时 Arcane 的 Redeploy/Sync 默认 `forceRecreate=false`、`pullPolicy=missing`，配置没变就不会重建旧容器，且健康检查循环见到 `Unhealthy` 立即报 `failed to deploy project: container ... is unhealthy`。
+
+**本仓库的防护（已内置）**：
+
+1. **容器内看门狗 `app/health_guard.py`（默认开启）**：在 API 首次返回 200 就绪后开始监测：
+   - 不可恢复的熔断码（`task_timeout`、`engine_dead`、`model_preload_*` 等）连续命中 `MINERU_WATCHDOG_FATAL_THRESHOLD`（默认 `3` 次 × `10s` = 约 30s 窗口，期间客户端仍能轮询到任务的 `failed` 终态）→ 看门狗退出码 1；
+   - 可恢复的瞬时错误（`engine_unavailable`，如 LocalAI 正在加载模型，或短暂连接超时）有 `MINERU_WATCHDOG_TRANSIENT_TIMEOUT`（默认 `300s`）宽限期，不会误杀重启；
+   - 看门狗退出触发 `entrypoint.sh` 清理子进程：`SIGTERM` → 最多 `MINERU_SHUTDOWN_GRACE_SECONDS`（默认 `15s`）→ `SIGKILL` 强杀（解决上游 `drain_future` 卡死导致 SIGTERM 不退的问题），容器非零退出后由 `restart: unless-stopped` 自动拉起干净实例（全程约 30–60 秒自愈）。
+2. **调大单任务预算 `MINERU_TASK_TIMEOUT`**：compose/Dockerfile 默认 `7200` 秒（2 小时），兼容 2000+ 页巨型文档。注意线上开启了 `MINERU_LLM_AIDED_TITLE_LEVELING=true` 时，后处理标题分级对大文档有额外耗时与 LLM 请求开销（上游对单个标题组不分块且用 OpenAI 默认 600s 超时），超大文档如无需标题分级可在请求或环境中关闭。
+3. **Arcane 操作提示**：
+   - 普通 Redeploy 在配置未变时不会重建容器；需要强制重建或强制拉取 `:latest` 时，在 Arcane **Redeploy 下拉选项中勾选 `Force recreate` 和 `Pull policy = always`**。
+   - 健康检查保持严格：`all` 模式下同时探测 API `/v1/health` 与 WebUI `/`；若新代码上线后容器曾触发熔断，看门狗会自行完成重启恢复，无需人工反复点 Redeploy。
+
 ### 通过 Traefik 共用域名（WebUI + API）
 
 MinerU 的 WebUI（`:7860`）与 V1 API（`:8800`）可以挂到同一个域名上，靠路径区分：

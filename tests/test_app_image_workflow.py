@@ -41,8 +41,11 @@ def test_workflow_version_spec_defaults_and_shell_validation_allow_extras():
     wf = yaml.safe_load(APP_WF_PATH.read_text(encoding="utf-8"))
     default_spec = "mineru[webui]==4.5.6"
 
-    input_default = wf[True]["workflow_dispatch"]["inputs"]["mineru_version_spec"]["default"]
+    inputs = wf[True]["workflow_dispatch"]["inputs"]
+    input_default = inputs["mineru_version_spec"]["default"]
     assert input_default == default_spec
+    assert "push_latest" in inputs, "Manual workflow_dispatch must have explicit opt-in to publish :latest"
+    assert inputs["push_latest"].get("default") is False
 
     script = _validate_step_script(wf)
     assert default_spec in script, "schedule (empty inputs) fallback in Validate step must also use the default spec"
@@ -62,10 +65,13 @@ def test_workflow_version_spec_defaults_and_shell_validation_allow_extras():
             assert written.get("MINERU_VERSION_SPEC") == spec
             return True
 
-    assert matches(default_spec), f"Validation regex {pattern!r} rejects {default_spec!r}"
+    assert matches(default_spec), f"Validate step rejects default spec {default_spec!r}"
     assert matches("mineru[webui]>=4.5,<5")
     assert not matches("mineru==4.5.6; echo pwned")
     assert not matches("$(id)")
+    # Multiline injection into $GITHUB_ENV must be rejected (no newline/tab in PATTERN)
+    assert not matches("mineru[webui]==4.5.6\nINJECTED_KEY=evil")
+    assert not matches("mineru[webui]==4.5.6\t")
 
 
 def test_workflow_smoke_tests_before_push_and_disables_attestation():
@@ -101,8 +107,19 @@ def test_workflow_smoke_tests_before_push_and_disables_attestation():
     smoke_run = steps[smoke_idx]["run"]
     assert "_require_webui" in smoke_run or "mineru_webui" in smoke_run
     assert "torch" in smoke_run, "Smoke test should assert PyTorch was not pulled into the lightweight CPU image"
+    # Avoid `docker run ... | grep -q` SIGPIPE (exit 141) under bash pipefail; also assert --task-timeout flag
+    non_comment = "\n".join(line for line in smoke_run.splitlines() if not line.lstrip().startswith("#"))
+    assert not re.search(r"\|\s*grep", non_comment), "Pipe `docker run` output into a variable before grep to avoid SIGPIPE under pipefail"
+    assert "--task-timeout" in smoke_run
 
     # Push steps must not run on pull_request events.
     for p_idx in push_indices:
         cond = steps[p_idx].get("if", "")
         assert "pull_request" in cond and "!=" in cond, f"Push step must skip pull_request (if={cond!r})"
+
+
+def test_app_context_has_dockerignore():
+    app_di = REPO_ROOT / "app" / ".dockerignore"
+    assert app_di.exists(), "context is ./app, so root .dockerignore is ignored; app/.dockerignore is required"
+    text = app_di.read_text(encoding="utf-8")
+    assert "__pycache__" in text

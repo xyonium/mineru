@@ -36,6 +36,17 @@ ENV PYTHONUNBUFFERED=1 \
     MINERU_MODE=all \
     MINERU_TIER=standard \
     MINERU_CONCURRENCY=8 \
+    MINERU_TASK_TIMEOUT=7200 \
+    # Self-healing watchdog: restarts container on latched task_timeout / engine_dead
+    # 503s (30s confirmation window) or sustained engine_unavailable/unresponsive (>300s).
+    MINERU_WATCHDOG_ENABLED=true \
+    MINERU_WATCHDOG_INTERVAL=10 \
+    MINERU_WATCHDOG_FATAL_THRESHOLD=3 \
+    MINERU_WATCHDOG_TRANSIENT_TIMEOUT=300 \
+    MINERU_WATCHDOG_MAX_RESTARTS=4 \
+    MINERU_WATCHDOG_RESTART_WINDOW=900 \
+    MINERU_WATCHDOG_STABLE_SECONDS=300 \
+    MINERU_SHUTDOWN_GRACE_SECONDS=15 \
     # ONNX Runtime threads for the CPU-side layout/OCR models. MinerU defaults to
     # 4 intra / 1 inter, which leaves most cores idle: measured on 28 cores,
     # 64 pages went from 116 s to 79 s. Lower these on small machines.
@@ -94,12 +105,12 @@ ENV PYTHONUNBUFFERED=1 \
     VLM_MODEL_SYNC_TIMEOUT=60
 
 WORKDIR /app
-COPY --chown=mineru:mineru --chmod=755 bootstrap.py entrypoint.sh healthcheck.sh warmup.py /app/
+COPY --chown=mineru:mineru --chmod=755 bootstrap.py entrypoint.sh healthcheck.sh warmup.py health_guard.py /app/
 
 USER mineru
 EXPOSE 8000 7860
 
-HEALTHCHECK --interval=30s --timeout=5s --start-period=5m --retries=5 \
+HEALTHCHECK --interval=30s --timeout=10s --start-period=5m --retries=5 \
     CMD ["/app/healthcheck.sh"]
 
 # -g forwards SIGTERM/SIGINT to the entire process group (including bootstrap.py)

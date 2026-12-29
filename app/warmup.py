@@ -72,7 +72,9 @@ class Client:
             method=method,
             headers={"Authorization": f"Bearer {self.api_key}", "Content-Type": ctype},
         )
-        with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+        # Bypass HTTP_PROXY so loopback probes never route through an external proxy
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        with opener.open(req, timeout=self.timeout) as resp:
             raw = resp.read()
             return json.loads(raw) if raw else {}
 
@@ -95,7 +97,7 @@ def warm_once(base: str, api_key: str, tier: str) -> float:
             method="PUT",
             headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/octet-stream"},
         )
-        urllib.request.urlopen(req, timeout=120).read()
+        urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req, timeout=120).read()
 
     task_id = task["task_id"]
     deadline = started + float(os.environ.get("MINERU_WARMUP_TIMEOUT", "300"))
