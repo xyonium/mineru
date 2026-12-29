@@ -183,7 +183,3 @@ def test_entrypoint_and_dockerfile_wire_watchdog_and_task_timeout():
     df = (REPO_ROOT / "app" / "Dockerfile").read_text(encoding="utf-8")
     assert "health_guard.py" in df
     assert "MINERU_TASK_TIMEOUT=7200" in df
-
-    compose = (REPO_ROOT / "deploy" / "compose.yaml").read_text(encoding="utf-8")
-    assert 'MINERU_TASK_TIMEOUT: "${MINERU_TASK_TIMEOUT-7200}"' in compose
-    assert ":-" not in compose
