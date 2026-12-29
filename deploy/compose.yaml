@@ -42,6 +42,18 @@ services:
       # Parse-server job parallelism. Default 1 serialises uploads (8 files: 8.4 s);
       # 8 makes them run side by side (8 files: 0.5 s) on the same single V100.
       MINERU_CONCURRENCY: "${MINERU_CONCURRENCY-8}"
+      # Per-execution time budget before MinerU latches task_timeout (7200s = 2h for 2000+ page PDFs).
+      MINERU_TASK_TIMEOUT: "${MINERU_TASK_TIMEOUT-7200}"
+      # Self-healing watchdog: on permanent task_timeout/engine_dead latch (or prolonged unresponsiveness),
+      # exits container so `restart: unless-stopped` recovers a clean process automatically.
+      MINERU_WATCHDOG_ENABLED: "${MINERU_WATCHDOG_ENABLED-true}"
+      MINERU_WATCHDOG_INTERVAL: "${MINERU_WATCHDOG_INTERVAL-10}"
+      MINERU_WATCHDOG_FATAL_THRESHOLD: "${MINERU_WATCHDOG_FATAL_THRESHOLD-3}"
+      MINERU_WATCHDOG_TRANSIENT_TIMEOUT: "${MINERU_WATCHDOG_TRANSIENT_TIMEOUT-300}"
+      MINERU_WATCHDOG_MAX_RESTARTS: "${MINERU_WATCHDOG_MAX_RESTARTS-4}"
+      MINERU_WATCHDOG_RESTART_WINDOW: "${MINERU_WATCHDOG_RESTART_WINDOW-900}"
+      MINERU_WATCHDOG_STABLE_SECONDS: "${MINERU_WATCHDOG_STABLE_SECONDS-300}"
+      MINERU_SHUTDOWN_GRACE_SECONDS: "${MINERU_SHUTDOWN_GRACE_SECONDS-15}"
       # ONNX CPU threads (MinerU default 4/1 leaves cores idle). 24/4 was fastest on
       # this 28-core host; lower it on smaller machines.
       MINERU_INTRA_OP_NUM_THREADS: "${MINERU_INTRA_OP_NUM_THREADS-16}"
@@ -125,7 +137,7 @@ services:
     healthcheck:
       test: ["CMD", "/app/healthcheck.sh"]
       interval: 30s
-      timeout: 5s
+      timeout: 10s
       retries: 5
       start_period: "${MINERU_HEALTH_START_PERIOD-5m}"
 

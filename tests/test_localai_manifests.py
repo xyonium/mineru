@@ -49,6 +49,9 @@ def test_arcane_gitops_bundle_and_security_hygiene():
     # Reverse proxy terminates TLS; uvicorn must trust X-Forwarded-Proto from it
     assert svc["environment"]["FORWARDED_ALLOW_IPS"] == "${FORWARDED_ALLOW_IPS-192.168.254.0/24,127.0.0.1,::1}"
     assert svc["healthcheck"]["test"] == ["CMD", "/app/healthcheck.sh"]
+    assert svc["environment"]["MINERU_TASK_TIMEOUT"] == "${MINERU_TASK_TIMEOUT-7200}"
+    assert svc["environment"]["MINERU_WATCHDOG_ENABLED"] == "${MINERU_WATCHDOG_ENABLED-true}"
+    assert int(svc["healthcheck"]["timeout"]) >= 10
     assert "127.0.0.1:8800" in svc["ports"][0]
     assert "no-new-privileges:true" in svc["security_opt"]
     assert "ALL" in svc["cap_drop"]
